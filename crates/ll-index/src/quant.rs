@@ -74,13 +74,9 @@ impl ScalarQuantizer {
 
     /// Squared-L2 distance between two code vectors in dequantized space:
     /// `sum_d (scale_d * (a_d - b_d))^2`. Monotonic with the dequantized true L2.
+    /// SIMD-accelerated (AVX2) via [`crate::simd::l2_quantized_scaled`].
     pub fn l2_quantized(&self, a: &[u8], b: &[u8]) -> f32 {
-        let mut acc = 0f32;
-        for d in 0..a.len() {
-            let diff = (a[d] as f32 - b[d] as f32) * self.scale[d];
-            acc += diff * diff;
-        }
-        acc
+        crate::simd::l2_quantized_scaled(a, b, &self.scale)
     }
 }
 
