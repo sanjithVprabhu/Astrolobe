@@ -14,6 +14,9 @@ name = "ll-engine"
 version = "0.0.1"
 dependencies = [
  "ll-format",
+ "ll-graph",
+ "ll-index",
+ "ll-text",
  "ll-wal",
 ]
 
@@ -40,6 +43,9 @@ name = "ll-query"
 version = "0.0.1"
 dependencies = [
  "ll-engine",
+ "ll-format",
+ "ll-graph",
+ "ll-index",
  "ll-text",
 ]
 

@@ -8,12 +8,21 @@ use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::path::Path;
 
-use ll_format::{write_file, Column, ColumnValues, FileMeta, MvccSummary};
+use ll_format::{
+    write_file_with, Column, ColumnValues, FileMeta, MvccSummary, RawSection, SectionEncoding,
+    SectionType, WriteOptions,
+};
+use ll_graph::{serialize_edge_index, EdgeIndex};
+use ll_index::{serialize_hnsw, Hnsw, HnswParams};
+use ll_text::{serialize_text_index, InvertedIndex};
 use ll_wal::{RecordType, Wal};
 
 use crate::codec;
 use crate::memtable::{Memtable, Op, Row};
 use crate::value::Value;
+
+/// Reserved system column id holding each row's `xmin` (creation LSN) in a flushed file.
+pub const SYS_XMIN_COL: u32 = u32::MAX;
 
 /// A single-node write engine (WAL + memtable).
 pub struct Engine {
@@ -100,16 +109,30 @@ impl Engine {
         })
     }
 
-    /// Flush the live rows to a `.vss` file. Returns the number of rows written.
+    /// Flush the live rows to a fully-indexed `.vss` file: column chunks, an `xmin` system
+    /// column for MVCC, and the embedded HNSW / text / edge index sections built from the
+    /// memtable's columns. Returns the number of rows written.
     pub fn flush_to<P: AsRef<Path>>(&self, vss_path: P) -> io::Result<usize> {
-        let rows = self.mem.live_rows();
+        let versioned = self.mem.live_rows_versioned();
+        let rows: Vec<(u64, &Row)> = versioned.iter().map(|(id, _, r)| (*id, *r)).collect();
+        let n = rows.len();
         let translation: Vec<u64> = rows.iter().map(|(id, _)| *id).collect();
-        let columns = build_columns(&rows);
+
+        let mut columns = build_columns(&rows);
+        // xmin system column (creation LSN per row, aligned to local offset / row order).
+        columns.push(Column {
+            column_id: SYS_XMIN_COL,
+            is_system: true,
+            values: ColumnValues::I64(versioned.iter().map(|(_, x, _)| Some(*x as i64)).collect()),
+        });
+
+        let extra = build_index_sections(&rows);
+
         let meta = FileMeta {
             file_uuid: [0u8; 16],
             min_lsn: self.mem.min_lsn(),
             max_lsn: self.mem.max_lsn(),
-            row_count: rows.len() as u64,
+            row_count: n as u64,
             schema_fingerprint: 0,
             creation_unix_nanos: 0,
             schema_blob: Vec::new(),
@@ -117,14 +140,82 @@ impl Engine {
                 min_xmin: self.mem.min_lsn(),
                 max_xmax: u64::MAX,
                 tombstone_count: 0,
-                live_count: rows.len() as u64,
+                live_count: n as u64,
             },
             writer_version: "ll-engine".into(),
         };
-        write_file(vss_path, &meta, &columns, &translation)
-            .map_err(|e| io::Error::other(e.to_string()))?;
-        Ok(rows.len())
+        write_file_with(vss_path, &meta, &columns, &translation, &extra, &WriteOptions::default())
+            .map_err(io::Error::other)?;
+        Ok(n)
     }
+}
+
+/// Build the embedded index sections (HNSW / Text / Edge) from the rows' columns. Each
+/// node/doc is identified by its local offset (row order); edge targets are global ids.
+fn build_index_sections(rows: &[(u64, &Row)]) -> Vec<RawSection> {
+    let n = rows.len();
+    let cids: BTreeSet<u32> = rows.iter().flat_map(|(_, r)| r.keys().copied()).collect();
+    let mut extra = Vec::new();
+    for cid in cids {
+        match first_value(rows, cid) {
+            Some(Value::Vector(first)) => {
+                let dim = first.len();
+                let mut idx = Hnsw::new(dim, HnswParams::default());
+                let mut local_offsets = Vec::new();
+                for (local, (_, row)) in rows.iter().enumerate() {
+                    if let Some(Value::Vector(v)) = row.get(&cid) {
+                        if v.len() == dim {
+                            idx.insert(v.clone());
+                            local_offsets.push(local as u32);
+                        }
+                    }
+                }
+                idx.quantize();
+                extra.push(section(SectionType::Hnsw, cid, serialize_hnsw(&idx, cid, &local_offsets)));
+            }
+            Some(Value::Utf8(_)) => {
+                let docs: Vec<Option<&str>> = rows
+                    .iter()
+                    .map(|(_, r)| match r.get(&cid) {
+                        Some(Value::Utf8(s)) => Some(s.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                let idx = InvertedIndex::build(&docs);
+                extra.push(section(SectionType::Text, cid, serialize_text_index(&idx, cid)));
+            }
+            Some(Value::Edges(_)) => {
+                let mut edges = Vec::new();
+                for (local, (_, row)) in rows.iter().enumerate() {
+                    if let Some(Value::Edges(ts)) = row.get(&cid) {
+                        for &t in ts {
+                            edges.push((local as u32, t));
+                        }
+                    }
+                }
+                let idx = EdgeIndex::build(&edges, n);
+                extra.push(section(SectionType::Edge, cid, serialize_edge_index(&idx, cid)));
+            }
+            _ => {}
+        }
+    }
+    extra
+}
+
+fn section(kind: SectionType, column_id: u32, bytes: Vec<u8>) -> RawSection {
+    RawSection {
+        kind,
+        column_id,
+        encoding: SectionEncoding::Plain,
+        bytes,
+    }
+}
+
+fn first_value<'a>(rows: &'a [(u64, &Row)], cid: u32) -> Option<&'a Value> {
+    rows.iter().find_map(|(_, r)| match r.get(&cid) {
+        Some(Value::Null) | None => None,
+        Some(v) => Some(v),
+    })
 }
 
 /// Inferred column type for flush.

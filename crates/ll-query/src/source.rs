@@ -15,6 +15,8 @@ use std::collections::HashMap;
 use ll_engine::{Memtable, Value};
 use ll_text::tokenize;
 
+use crate::util::{l2_sq, top_k};
+
 /// BM25 constants (match `ll-text`).
 const BM25_K1: f32 = 1.2;
 const BM25_B: f32 = 0.75;
@@ -33,22 +35,6 @@ pub trait Source {
     fn scalar(&self, row_id: u64, col: u32, snapshot: u64) -> Option<Value>;
 }
 
-fn l2_sq(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
-}
-
-fn top_k_desc(mut scored: Vec<(u64, f32)>, k: usize, ascending: bool) -> Vec<(u64, f32)> {
-    scored.sort_by(|a, b| {
-        if ascending {
-            a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))
-        } else {
-            b.1.total_cmp(&a.1).then(a.0.cmp(&b.0))
-        }
-    });
-    scored.truncate(k);
-    scored
-}
-
 impl Source for Memtable {
     fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)> {
         let mut scored = Vec::new();
@@ -59,7 +45,7 @@ impl Source for Memtable {
                 }
             }
         }
-        top_k_desc(scored, k, true)
+        top_k(scored, k, true)
     }
 
     fn text_search(&self, col: u32, query: &str, k: usize, snapshot: u64) -> Vec<(u64, f32)> {
@@ -101,7 +87,7 @@ impl Source for Memtable {
                 *scores.entry(*id).or_insert(0.0) += s;
             }
         }
-        top_k_desc(scores.into_iter().collect(), k, false)
+        top_k(scores.into_iter().collect(), k, false)
     }
 
     fn out_neighbors(&self, col: u32, src: u64, snapshot: u64) -> Vec<u64> {

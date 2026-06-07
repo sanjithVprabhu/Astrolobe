@@ -8,3 +8,7 @@ description = "LL engine spine: memtable (MVCC write absorber) tying the WAL to 
 [dependencies]
 ll-format = { path = "../ll-format" }
 ll-wal = { path = "../ll-wal" }
+# Flush builds the embedded index sections from the memtable's columns.
+ll-index = { path = "../ll-index" }
+ll-text = { path = "../ll-text" }
+ll-graph = { path = "../ll-graph" }

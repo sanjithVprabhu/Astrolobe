@@ -7,4 +7,7 @@ description = "LL query layer: the Source abstraction unifying memtable and file
 
 [dependencies]
 ll-engine = { path = "../ll-engine" }
-ll-text = { path = "../ll-text" } # reuse the tokenizer for consistent text matching
+ll-format = { path = "../ll-format" }
+ll-index = { path = "../ll-index" }
+ll-text = { path = "../ll-text" } # tokenizer + TextView
+ll-graph = { path = "../ll-graph" }

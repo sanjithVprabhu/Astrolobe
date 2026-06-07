@@ -106,6 +106,20 @@ impl Memtable {
         self.scan(self.snapshot_lsn())
     }
 
+    /// Currently-live rows with each one's `xmin` (creation LSN), for flush.
+    pub fn live_rows_versioned(&self) -> Vec<(u64, u64, &Row)> {
+        let t = self.snapshot_lsn();
+        self.rows
+            .iter()
+            .filter_map(|(id, vs)| {
+                vs.iter()
+                    .rev()
+                    .find(|v| v.xmin <= t && t < v.xmax)
+                    .and_then(|v| v.row.as_ref().map(|r| (*id, v.xmin, r)))
+            })
+            .collect()
+    }
+
     pub fn live_count(&self) -> usize {
         self.live_rows().len()
     }

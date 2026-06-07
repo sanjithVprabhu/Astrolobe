@@ -1,0 +1,171 @@
+//! `Source` over a flushed `.vss` file: queries the embedded HNSW / text / edge index
+//! sections, reranks vectors against the column chunk, and applies MVCC via the `xmin`
+//! system column. Returns global row ids, so a file and the memtable are interchangeable
+//! to the planner.
+
+use std::collections::HashMap;
+
+use ll_engine::{Value, SYS_XMIN_COL};
+use ll_format::{ColumnValues, LlFile, SectionType};
+use ll_graph::EdgeView;
+use ll_index::HnswView;
+use ll_text::TextView;
+
+use crate::source::Source;
+use crate::util::{l2_sq, top_k};
+
+/// A read-only `Source` view over one flushed `.vss` file.
+pub struct FileSource<'a> {
+    file: &'a LlFile,
+    global_to_local: HashMap<u64, u32>,
+    /// `xmin` per local offset (creation LSN); 0 if the file has no MVCC column.
+    xmin: Vec<u64>,
+}
+
+impl<'a> FileSource<'a> {
+    pub fn new(file: &'a LlFile) -> Self {
+        let global_to_local = file
+            .translation_table
+            .iter()
+            .enumerate()
+            .map(|(local, &global)| (global, local as u32))
+            .collect();
+        let n = file.translation_table.len();
+        let xmin = match file
+            .columns
+            .iter()
+            .find(|c| c.column_id == SYS_XMIN_COL)
+            .map(|c| &c.values)
+        {
+            Some(ColumnValues::I64(v)) => v.iter().map(|x| x.map(|i| i as u64).unwrap_or(0)).collect(),
+            _ => vec![0u64; n],
+        };
+        FileSource {
+            file,
+            global_to_local,
+            xmin,
+        }
+    }
+
+    fn visible(&self, local: u32, snapshot: u64) -> bool {
+        (local as usize) < self.xmin.len() && self.xmin[local as usize] <= snapshot
+    }
+
+    fn global(&self, local: u32) -> u64 {
+        self.file.translation_table[local as usize]
+    }
+
+    fn column(&self, col: u32) -> Option<&ColumnValues> {
+        self.file
+            .columns
+            .iter()
+            .find(|c| c.column_id == col)
+            .map(|c| &c.values)
+    }
+
+    fn vector_at(&self, col: u32, local: u32) -> Option<&[f32]> {
+        match self.column(col)? {
+            ColumnValues::Vector { data, .. } => data.get(local as usize)?.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+impl Source for FileSource<'_> {
+    fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)> {
+        let Some(bytes) = self.file.section(SectionType::Hnsw, col) else {
+            return Vec::new();
+        };
+        let Ok(view) = HnswView::parse(bytes) else {
+            return Vec::new();
+        };
+        let ef = (k * 4).max(32);
+        let mut scored = Vec::new();
+        for nb in view.search(query, ef) {
+            let local = nb.local_offset;
+            if !self.visible(local, snapshot) {
+                continue;
+            }
+            if let Some(v) = self.vector_at(col, local) {
+                if v.len() == query.len() {
+                    scored.push((self.global(local), l2_sq(query, v)));
+                }
+            }
+        }
+        top_k(scored, k, true)
+    }
+
+    fn text_search(&self, col: u32, query: &str, k: usize, snapshot: u64) -> Vec<(u64, f32)> {
+        let Some(bytes) = self.file.section(SectionType::Text, col) else {
+            return Vec::new();
+        };
+        let Ok(view) = TextView::parse(bytes) else {
+            return Vec::new();
+        };
+        let mut scored = Vec::new();
+        for (doc, score) in view.bm25(query, k * 4) {
+            if self.visible(doc, snapshot) {
+                scored.push((self.global(doc), score));
+            }
+        }
+        top_k(scored, k, false)
+    }
+
+    fn out_neighbors(&self, col: u32, src: u64, snapshot: u64) -> Vec<u64> {
+        let Some(&local) = self.global_to_local.get(&src) else {
+            return Vec::new();
+        };
+        if !self.visible(local, snapshot) {
+            return Vec::new();
+        }
+        let Some(bytes) = self.file.section(SectionType::Edge, col) else {
+            return Vec::new();
+        };
+        let Ok(view) = EdgeView::parse(bytes) else {
+            return Vec::new();
+        };
+        view.out_neighbors(local)
+            .into_iter()
+            .filter(|tgt| match self.global_to_local.get(tgt) {
+                Some(&tl) => self.visible(tl, snapshot),
+                None => false, // target lives in another source; the planner resolves it
+            })
+            .collect()
+    }
+
+    fn in_neighbors(&self, col: u32, tgt: u64, snapshot: u64) -> Vec<u64> {
+        let Some(bytes) = self.file.section(SectionType::Edge, col) else {
+            return Vec::new();
+        };
+        let Ok(view) = EdgeView::parse(bytes) else {
+            return Vec::new();
+        };
+        view.in_neighbors(tgt)
+            .into_iter()
+            .filter(|&local| self.visible(local, snapshot))
+            .map(|local| self.global(local))
+            .collect()
+    }
+
+    fn scalar(&self, row_id: u64, col: u32, snapshot: u64) -> Option<Value> {
+        let &local = self.global_to_local.get(&row_id)?;
+        if !self.visible(local, snapshot) {
+            return None;
+        }
+        cell_to_value(self.column(col)?, local as usize)
+    }
+}
+
+/// Convert one cell of an `ll-format` column to an `ll-engine` value.
+fn cell_to_value(values: &ColumnValues, i: usize) -> Option<Value> {
+    match values {
+        ColumnValues::Bool(v) => v.get(i).copied().flatten().map(Value::Bool),
+        ColumnValues::I32(v) => v.get(i).copied().flatten().map(|x| Value::I64(x as i64)),
+        ColumnValues::I64(v) => v.get(i).copied().flatten().map(Value::I64),
+        ColumnValues::F32(v) => v.get(i).copied().flatten().map(|x| Value::F64(x as f64)),
+        ColumnValues::F64(v) => v.get(i).copied().flatten().map(Value::F64),
+        ColumnValues::TimestampNanos(v) => v.get(i).copied().flatten().map(Value::I64),
+        ColumnValues::Utf8(v) => v.get(i).cloned().flatten().map(Value::Utf8),
+        ColumnValues::Vector { data, .. } => data.get(i).cloned().flatten().map(Value::Vector),
+    }
+}
