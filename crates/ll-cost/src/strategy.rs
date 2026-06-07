@@ -66,10 +66,16 @@ pub fn estimate_all(selectivity: f64, p: &VecCostParams) -> [CostEstimate; 3] {
 
 /// Choose the cheapest strategy expected to meet `recall_target`. Pre-filter is always a
 /// safe fallback (exact), so a choice always exists.
+///
+/// Only the two strategies the engine actually executes — pre-filter and post-filter — are
+/// candidates. `Integrated` is modeled in [`estimate_all`] (for `explain`/analysis) but
+/// never selected: empirically it never beat both pre- and post-filter on the recall-safe
+/// frontier, and its cost estimate is optimistic, so returning it would only mislead the
+/// executor (which would run pre-filter for it anyway).
 pub fn choose(selectivity: f64, p: &VecCostParams, recall_target: f64) -> Strategy {
     estimate_all(selectivity, p)
         .into_iter()
-        .filter(|e| e.expected_recall >= recall_target)
+        .filter(|e| e.strategy != Strategy::Integrated && e.expected_recall >= recall_target)
         .min_by(|a, b| a.cost_evals.total_cmp(&b.cost_evals))
         .map(|e| e.strategy)
         .unwrap_or(Strategy::PreFilter)

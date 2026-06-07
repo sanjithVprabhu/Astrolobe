@@ -82,9 +82,11 @@ python bench/compare.py ./benchdata
 
 ## Honest caveats for LL (v0)
 
-- Single-threaded, no SIMD distance kernels, software CRC — raw latency is **not** optimized;
-  expect mature systems to win pure-latency until LL's hot path is tuned.
-- LL estimates selectivity by an exact scan in v0; the `ll-cost` histogram (built & tested)
-  removes that scan in production.
+- Distance kernels are SIMD-accelerated (AVX2+FMA, with a scalar fallback) for both the f32
+  rerank and the 8-bit-quantized HNSW traversal; CRC is still software. Within-query work is
+  single-threaded — concurrent *throughput* scales across cores (the `Source: Sync` design),
+  but a single query's latency is not yet as tuned as mature systems.
+- LL estimates selectivity by **sampling** up to 2048 rows per source (not a full scan); a
+  stored `ll-cost` histogram (built & tested) would remove even the sample in production.
 - The point of this harness is **recall under filtering** (correctness), where LL's design
-  wins; treat latency as directional until optimization lands.
+  wins; treat single-query latency as directional until further optimization lands.

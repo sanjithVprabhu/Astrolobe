@@ -126,7 +126,8 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
                 };
                 postfilter_vector(sources, *col, query, pf, snapshot)
             }
-            // PreFilter (and Integrated, conservatively) → exact distance over matching rows.
+            // PreFilter → exact distance over the matching rows. (`choose` only ever returns
+            // pre/post-filter; any other variant falls through to this exact, recall-safe path.)
             _ => prefilter_vector(sources, *col, query, matching.as_deref().unwrap_or(&[]), snapshot),
         };
         ranked_lists.push(ranked);
@@ -162,11 +163,13 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
         }
     }
 
-    // RRF fusion across the ranked lists.
+    // RRF fusion across the ranked lists. `rrf_k` is clamped non-negative so the denominator
+    // stays ≥ 1 (a negative override can never produce a NaN/∞ score that corrupts the sort).
+    let rrf_k = q.rrf_k.max(0.0);
     let mut fused: HashMap<u64, f32> = HashMap::new();
     for l in &ranked_lists {
         for (rank, id) in l.iter().enumerate() {
-            *fused.entry(*id).or_insert(0.0) += 1.0 / (q.rrf_k + (rank as f32 + 1.0));
+            *fused.entry(*id).or_insert(0.0) += 1.0 / (rrf_k + (rank as f32 + 1.0));
         }
     }
 

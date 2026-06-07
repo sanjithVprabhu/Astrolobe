@@ -9,9 +9,11 @@
 //! `TechSpec/LL_Decisions_Delta.md` for decisions that supersede the architecture spec.
 //!
 //! ## Current scope (v0 spine)
-//! Implemented: preamble, [`SectionType::TranslationTable`] section, footer, trailer,
-//! and end-to-end [`write_file`]/[`read_file`] with checksum validation. Column chunks
-//! and the HNSW/text/edge index sections are upcoming milestones.
+//! Implemented end-to-end with checksum validation: preamble, column chunks (scalar and
+//! vector, with zone maps), the [`SectionType::TranslationTable`] section, the embedded
+//! HNSW / text / edge index sections (carried as opaque [`RawSection`] regions written and
+//! read back verbatim), the footer, and the trailer — via [`write_file`]/[`read_file`] and
+//! [`write_file_with`]. The `OptimizerStats` section is reserved but not yet populated.
 
 mod codec;
 
