@@ -1,14 +1,15 @@
 //! In-memory HNSW (Malkov & Yashunin, 2016): hierarchical navigable small-world graph
 //! for approximate nearest-neighbor search.
 //!
-//! This is milestone step 1 — the graph algorithm with measurable recall. Quantization,
-//! full-precision rerank, and the on-disk page layout are later steps. Node ids here are
-//! insertion order; they become `hnsw_node_id` (BFS-reordered) when serialized.
+//! Steps so far: build + f32 search (step 1); 8-bit quantized traversal + full-precision
+//! rerank (step 2). The on-disk page layout and BFS reordering are later steps. Node ids
+//! are insertion order; they become `hnsw_node_id` (BFS-reordered) when serialized.
 
+use std::cmp::Ordering;
 use std::collections::BinaryHeap;
 use std::collections::HashSet;
-use std::cmp::Ordering;
 
+use crate::quant::ScalarQuantizer;
 use crate::rng::SplitMix64;
 
 /// Distance metric. L2 returns *squared* Euclidean distance (monotonic with true L2, so
@@ -44,8 +45,7 @@ pub fn distance(metric: Metric, a: &[f32], b: &[f32]) -> f32 {
     }
 }
 
-/// A candidate (node id + distance to the query), totally ordered by `(dist, id)` so it
-/// can drive `BinaryHeap`s deterministically even with NaN-free floats.
+/// A candidate (node id + distance to the query), totally ordered by `(dist, id)`.
 #[derive(Debug, Clone, Copy)]
 struct Cand {
     dist: f32,
@@ -102,14 +102,14 @@ pub struct Hnsw {
     metric: Metric,
     level_mult: f64,
     rng: SplitMix64,
-    /// Stored vectors, indexed by node id.
     vectors: Vec<Vec<f32>>,
-    /// Top level of each node.
     levels: Vec<usize>,
-    /// `links[node][layer]` = neighbor node ids at that layer.
     links: Vec<Vec<Vec<u32>>>,
     entry: Option<u32>,
     max_level: usize,
+    /// Set by [`Hnsw::quantize`]; enables [`Hnsw::search_quantized`].
+    quantizer: Option<ScalarQuantizer>,
+    quantized: Vec<Vec<u8>>,
 }
 
 const MAX_LEVEL_CAP: usize = 16;
@@ -129,6 +129,8 @@ impl Hnsw {
             links: Vec::new(),
             entry: None,
             max_level: 0,
+            quantizer: None,
+            quantized: Vec::new(),
         }
     }
 
@@ -151,41 +153,39 @@ impl Hnsw {
     /// Insert a vector, returning its node id (insertion order).
     ///
     /// # Panics
-    /// If `vector.len() != dim`.
+    /// If `vector.len() != dim`. (Call before [`Hnsw::quantize`].)
     pub fn insert(&mut self, vector: Vec<f32>) -> u32 {
         assert_eq!(vector.len(), self.dim, "vector dimension mismatch");
         let level = self.random_level();
 
-        // First node bootstraps the graph.
         if self.entry.is_none() {
-            let id = 0;
             self.vectors.push(vector);
             self.levels.push(level);
             self.links.push(vec![Vec::new(); level + 1]);
-            self.entry = Some(id);
+            self.entry = Some(0);
             self.max_level = level;
-            return id;
+            return 0;
         }
 
-        // --- Phase 1: search (immutable) ---
+        // --- Phase 1: search (immutable). Distance is to the new `vector`, in f32. ---
+        let metric = self.metric;
+        let node_dist = |id: u32| distance(metric, &vector, &self.vectors[id as usize]);
+
         let mut ep = self.entry.unwrap();
         let ep_level = self.max_level;
-
-        // Greedy descent from the top down to the layer just above `level`.
         for lc in (level + 1..=ep_level).rev() {
-            let w = self.search_layer(&vector, &[ep], 1, lc);
+            let w = self.search_layer(&node_dist, &[ep], 1, lc);
             if let Some(best) = w.first() {
                 ep = best.id;
             }
         }
 
-        // From `min(level, ep_level)` down to 0, collect this node's neighbors per layer.
         let start = level.min(ep_level);
         let mut per_level: Vec<(usize, Vec<u32>)> = Vec::new();
         for lc in (0..=start).rev() {
-            let w = self.search_layer(&vector, &[ep], self.ef_construction, lc);
+            let w = self.search_layer(&node_dist, &[ep], self.ef_construction, lc);
             let m = if lc == 0 { self.m0 } else { self.m };
-            let neighbors = select_neighbors_heuristic(self.metric, &self.vectors, &vector, &w, m);
+            let neighbors = select_neighbors_heuristic(self.metric, &self.vectors, &w, m);
             if let Some(best) = w.first() {
                 ep = best.id;
             }
@@ -198,7 +198,6 @@ impl Hnsw {
         self.levels.push(level);
         self.links.push(vec![Vec::new(); level + 1]);
 
-        let metric = self.metric;
         let m0 = self.m0;
         let m = self.m;
         let Hnsw {
@@ -222,7 +221,7 @@ impl Hnsw {
                         .collect();
                     cands.sort();
                     links[nb as usize][*lc] =
-                        select_neighbors_heuristic(metric, vectors, base, &cands, maxconn);
+                        select_neighbors_heuristic(metric, vectors, &cands, maxconn);
                 }
             }
         }
@@ -234,34 +233,96 @@ impl Hnsw {
         id
     }
 
-    /// Approximate `k` nearest neighbors of `query`, ascending by distance.
-    /// `ef_search` is the layer-0 beam width (clamped up to at least `k`).
+    /// Train the 8-bit quantizer over the current vectors (call after all inserts).
+    /// Required before [`Hnsw::search_quantized`]. L2 metric only for now.
+    pub fn quantize(&mut self) {
+        assert_eq!(
+            self.metric,
+            Metric::L2,
+            "quantized search currently supports the L2 metric only"
+        );
+        let q = ScalarQuantizer::train(&self.vectors, self.dim);
+        self.quantized = self.vectors.iter().map(|v| q.quantize(v)).collect();
+        self.quantizer = Some(q);
+    }
+
+    pub fn is_quantized(&self) -> bool {
+        self.quantizer.is_some()
+    }
+
+    /// Approximate `k` nearest neighbors of `query` using exact f32 distances throughout.
     pub fn search(&self, query: &[f32], k: usize, ef_search: usize) -> Vec<(u32, f32)> {
         assert_eq!(query.len(), self.dim, "query dimension mismatch");
+        let metric = self.metric;
+        let node_dist = |id: u32| distance(metric, query, &self.vectors[id as usize]);
+        self.search_with(&node_dist, k, ef_search)
+            .into_iter()
+            .map(|c| (c.id, c.dist))
+            .collect()
+    }
+
+    /// Approximate `k` nearest neighbors using **8-bit quantized traversal** followed by
+    /// **full-precision rerank** of the candidate set. Requires [`Hnsw::quantize`].
+    ///
+    /// # Panics
+    /// If `quantize()` has not been called.
+    pub fn search_quantized(&self, query: &[f32], k: usize, ef_search: usize) -> Vec<(u32, f32)> {
+        assert_eq!(query.len(), self.dim, "query dimension mismatch");
+        let q = self
+            .quantizer
+            .as_ref()
+            .expect("call quantize() before search_quantized()");
+        let qquery = q.quantize(query);
+        let node_dist = |id: u32| q.l2_quantized(&qquery, &self.quantized[id as usize]);
+
+        // Traverse in quantized space, gathering the ef candidate set.
+        let candidates = self.search_with(&node_dist, ef_search.max(k), ef_search);
+
+        // Rerank candidates with exact f32 distance, then take top-k.
+        let metric = self.metric;
+        let mut reranked: Vec<(u32, f32)> = candidates
+            .into_iter()
+            .map(|c| (c.id, distance(metric, query, &self.vectors[c.id as usize])))
+            .collect();
+        reranked.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        reranked.truncate(k);
+        reranked
+    }
+
+    /// Shared search skeleton: greedy descent to layer 1, then a layer-0 beam of `ef`.
+    /// Returns up to `top` candidates ascending by the supplied distance.
+    fn search_with<F: Fn(u32) -> f32>(&self, node_dist: &F, top: usize, ef: usize) -> Vec<Cand> {
         let Some(mut ep) = self.entry else {
             return Vec::new();
         };
         for lc in (1..=self.max_level).rev() {
-            let w = self.search_layer(query, &[ep], 1, lc);
+            let w = self.search_layer(node_dist, &[ep], 1, lc);
             if let Some(best) = w.first() {
                 ep = best.id;
             }
         }
-        let mut w = self.search_layer(query, &[ep], ef_search.max(k), 0);
-        w.truncate(k);
-        w.into_iter().map(|c| (c.id, c.dist)).collect()
+        let mut w = self.search_layer(node_dist, &[ep], ef.max(top), 0);
+        w.truncate(top);
+        w
     }
 
     /// Beam search at one layer; returns up to `ef` candidates ascending by distance.
-    fn search_layer(&self, query: &[f32], entry_points: &[u32], ef: usize, lc: usize) -> Vec<Cand> {
+    fn search_layer<F: Fn(u32) -> f32>(
+        &self,
+        node_dist: &F,
+        entry_points: &[u32],
+        ef: usize,
+        lc: usize,
+    ) -> Vec<Cand> {
         let mut visited: HashSet<u32> = HashSet::new();
-        // min-heap (nearest first) of frontier; max-heap (farthest first) of results.
         let mut frontier: BinaryHeap<std::cmp::Reverse<Cand>> = BinaryHeap::new();
         let mut results: BinaryHeap<Cand> = BinaryHeap::new();
 
         for &e in entry_points {
-            let d = distance(self.metric, query, &self.vectors[e as usize]);
-            let c = Cand { dist: d, id: e };
+            let c = Cand {
+                dist: node_dist(e),
+                id: e,
+            };
             visited.insert(e);
             frontier.push(std::cmp::Reverse(c));
             results.push(c);
@@ -274,7 +335,7 @@ impl Hnsw {
             }
             for &nb in &self.links[current.id as usize][lc] {
                 if visited.insert(nb) {
-                    let d = distance(self.metric, query, &self.vectors[nb as usize]);
+                    let d = node_dist(nb);
                     let farthest = results.peek().map(|c| c.dist).unwrap_or(f32::INFINITY);
                     if d < farthest || results.len() < ef {
                         let c = Cand { dist: d, id: nb };
@@ -293,13 +354,12 @@ impl Hnsw {
 }
 
 /// Neighbor selection heuristic (Malkov Algorithm 4): keep a candidate only if it is
-/// closer to the base than to any already-selected neighbor, which spreads connections
-/// across directions. Falls back to nearest-remaining to reach `m` for connectivity.
-/// `candidates` must be sorted ascending by distance to `base`.
+/// closer to the base than to any already-selected neighbor. `candidates` must be sorted
+/// ascending by distance to the base (their `dist` field). Falls back to nearest-remaining
+/// to reach `m` for connectivity.
 fn select_neighbors_heuristic(
     metric: Metric,
     vectors: &[Vec<f32>],
-    base: &[f32],
     candidates: &[Cand],
     m: usize,
 ) -> Vec<u32> {
@@ -329,7 +389,6 @@ fn select_neighbors_heuristic(
             }
         }
     }
-    let _ = base; // base is implicit in candidate distances; kept for signature clarity
     selected
 }
 
@@ -361,6 +420,18 @@ mod tests {
             h.insert(vec![i as f32, 0.0]);
         }
         let res = h.search(&[17.0, 0.0], 1, 32);
+        assert_eq!(res[0].0, 17);
+    }
+
+    #[test]
+    fn quantized_search_finds_exact_match() {
+        let mut h = Hnsw::new(2, HnswParams::default());
+        for i in 0..50 {
+            h.insert(vec![i as f32, 0.0]);
+        }
+        h.quantize();
+        assert!(h.is_quantized());
+        let res = h.search_quantized(&[17.0, 0.0], 1, 32);
         assert_eq!(res[0].0, 17);
     }
 }

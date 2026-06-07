@@ -27,8 +27,10 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
 - **`crates/ll-index`** — index algorithms.
   - ✅ In-memory HNSW (build + search), deterministic (seeded), with recall@k tested
     against brute-force ground truth (recall@10 = 1.0 on 1500×24-d random vectors).
-  - Next: int8 quantization + full-precision rerank → on-disk HNSW page layout
-    (byte-layout §3.1) → BFS reorder → the filtered-vector benchmark.
+  - ✅ 8-bit scalar quantization (per-dimension) for traversal + full-precision rerank:
+    recall@10 = 1.0 (0% loss vs full precision; target was <2%).
+  - Next: on-disk HNSW page layout (byte-layout §3.1) → BFS reorder → the
+    filtered-vector benchmark.
 
 ## Build
 

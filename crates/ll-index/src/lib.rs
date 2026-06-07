@@ -6,7 +6,9 @@
 //! the index *algorithms* and (later) the parsing of index section bytes.
 
 mod hnsw;
+mod quant;
 mod rng;
 
 pub use hnsw::{distance, Hnsw, HnswParams, Metric};
+pub use quant::ScalarQuantizer;
 pub use rng::SplitMix64;
