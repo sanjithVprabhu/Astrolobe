@@ -28,7 +28,10 @@ pub trait Source: Sync {
     fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)>;
     /// BM25 top-k for `query` over text column `col`, descending by score.
     fn text_search(&self, col: u32, query: &str, k: usize, snapshot: u64) -> Vec<(u64, f32)>;
-    /// Targets of `src` in edge column `col` (visible targets only).
+    /// Global target ids of `src`'s edges in column `col` (empty if `src` isn't a live row
+    /// here). Targets that live in another source are passed through — edges carry global
+    /// ids, so the executor resolves each target's visibility across all sources, enabling
+    /// cross-file traversal. Only targets known-deleted *in this source* are dropped.
     fn out_neighbors(&self, col: u32, src: u64, snapshot: u64) -> Vec<u64>;
     /// Sources pointing at `tgt` in edge column `col`.
     fn in_neighbors(&self, col: u32, tgt: u64, snapshot: u64) -> Vec<u64>;
@@ -121,7 +124,10 @@ impl Source for Memtable {
             Some(Value::Edges(ts)) => ts
                 .iter()
                 .copied()
-                .filter(|t| self.get(*t, snapshot).is_some())
+                .filter(|t| match self.version_at(*t, snapshot) {
+                    Some((_, deleted)) => !deleted, // in the memtable: drop if deleted here
+                    None => true, // target lives in another source — the executor resolves it
+                })
                 .collect(),
             _ => Vec::new(),
         }

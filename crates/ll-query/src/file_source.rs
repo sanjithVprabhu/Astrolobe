@@ -174,8 +174,9 @@ impl Source for FileSource<'_> {
         view.out_neighbors(local)
             .into_iter()
             .filter(|tgt| match self.global_to_local.get(tgt) {
-                Some(&tl) => self.live(tl, snapshot),
-                None => false, // target lives in another source; the planner resolves it
+                Some(&tl) => self.live(tl, snapshot), // in this file: drop if deleted here
+                None => true, // target lives in another source — pass it through; the
+                              // executor resolves its visibility across all sources
             })
             .collect()
     }
