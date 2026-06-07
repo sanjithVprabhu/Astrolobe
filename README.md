@@ -74,6 +74,12 @@ query layer that plans across modalities.
     survives a crash → persists on flush (all tested).
   - Next: catalog/schema, then the unified query layer across modalities.
 
+- **`crates/ll-catalog`** — the catalog (schema + connective tissue).
+  - ✅ Tables with typed columns (scalar / vector / text / edge — telling the planner how
+    each is indexed), the `.vss` files per table, column-id assignment, and atomic file
+    persistence (in-memory, fully cached). What the planner consults to know what exists
+    and which files to fan out to. (redb backing, schema versioning, model registry later.)
+
 - **`crates/ll-query`** — the query layer (in progress).
   - ✅ The `Source` abstraction: per-modality search (vector / text-BM25 / graph) returning
     `(global_row_id, score)` candidates at a snapshot LSN. The global row id is the join
