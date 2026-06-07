@@ -1,0 +1,115 @@
+//! The write-ahead log: a single LSN-ordered append log with fsync-on-commit durability
+//! and crash-safe replay.
+//!
+//! v0 scope: one WAL file, append + explicit fsync, full replay. Group commit, file
+//! rotation, and checkpoint-driven truncation are later additions.
+
+use std::fs::{File, OpenOptions};
+use std::io::{self, Read, Write};
+use std::path::Path;
+
+use crate::record::{Record, RecordType};
+
+/// File header magic: on-disk bytes `VWAL`.
+pub const WAL_MAGIC: u32 = u32::from_le_bytes(*b"VWAL");
+pub const WAL_VERSION: u16 = 1;
+const HEADER_LEN: usize = 16; // magic(4) + version(2) + reserved(2) + base_lsn(8)
+
+/// An append handle to a WAL file.
+pub struct Wal {
+    file: File,
+    next_lsn: u64,
+}
+
+impl Wal {
+    /// Create a fresh WAL at `path`, writing the header. LSNs begin at `base_lsn`.
+    pub fn create<P: AsRef<Path>>(path: P, base_lsn: u64) -> io::Result<Self> {
+        let mut file = OpenOptions::new()
+            .create(true)
+            .truncate(true)
+            .write(true)
+            .read(true)
+            .open(path)?;
+        let mut header = Vec::with_capacity(HEADER_LEN);
+        header.extend_from_slice(&WAL_MAGIC.to_le_bytes());
+        header.extend_from_slice(&WAL_VERSION.to_le_bytes());
+        header.extend_from_slice(&[0u8; 2]); // reserved
+        header.extend_from_slice(&base_lsn.to_le_bytes());
+        debug_assert_eq!(header.len(), HEADER_LEN);
+        file.write_all(&header)?;
+        file.sync_all()?;
+        Ok(Wal {
+            file,
+            next_lsn: base_lsn,
+        })
+    }
+
+    /// Next LSN that will be assigned.
+    pub fn next_lsn(&self) -> u64 {
+        self.next_lsn
+    }
+
+    /// Append a record, assigning it the next LSN. Does **not** fsync — call [`Wal::sync`]
+    /// (or [`Wal::commit`]) at the durability point.
+    pub fn append(&mut self, txn_id: u64, rtype: RecordType, payload: &[u8]) -> io::Result<u64> {
+        let lsn = self.next_lsn;
+        let record = Record {
+            lsn,
+            txn_id,
+            rtype,
+            payload: payload.to_vec(),
+        };
+        self.file.write_all(&record.encode())?;
+        self.next_lsn += 1;
+        Ok(lsn)
+    }
+
+    /// Flush to durable storage (the durability moment for prior appends).
+    pub fn sync(&mut self) -> io::Result<()> {
+        self.file.sync_all()
+    }
+
+    /// Append a `Commit` record for `txn_id` and fsync. Returns the commit LSN.
+    pub fn commit(&mut self, txn_id: u64) -> io::Result<u64> {
+        let lsn = self.append(txn_id, RecordType::Commit, &[])?;
+        self.sync()?;
+        Ok(lsn)
+    }
+}
+
+/// Result of replaying a WAL file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Replay {
+    pub base_lsn: u64,
+    pub records: Vec<Record>,
+}
+
+/// Replay a WAL file: validate the header, then return every complete CRC-valid record up
+/// to (but not including) the first torn/corrupt one (the crash point).
+pub fn replay<P: AsRef<Path>>(path: P) -> io::Result<Replay> {
+    let mut bytes = Vec::new();
+    File::open(path)?.read_to_end(&mut bytes)?;
+    if bytes.len() < HEADER_LEN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "WAL shorter than header"));
+    }
+    let magic = u32::from_le_bytes(bytes[0..4].try_into().unwrap());
+    if magic != WAL_MAGIC {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "bad WAL magic"));
+    }
+    let version = u16::from_le_bytes(bytes[4..6].try_into().unwrap());
+    if version != WAL_VERSION {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("unsupported WAL version {version}"),
+        ));
+    }
+    let base_lsn = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
+
+    let mut records = Vec::new();
+    let mut pos = HEADER_LEN;
+    while let Some((rec, next)) = Record::decode_at(&bytes, pos) {
+        records.push(rec);
+        pos = next;
+    }
+    Ok(Replay { base_lsn, records })
+}

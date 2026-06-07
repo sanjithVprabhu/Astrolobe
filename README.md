@@ -58,6 +58,14 @@ query layer that plans across modalities.
     test runs forward/reverse traversal from a reopened file. (Edge properties and
     per-edge MVCC are later additions.)
 
+- **`crates/ll-wal`** — the write-ahead log (engine spine, in progress).
+  - ✅ One LSN-ordered, CRC32C'd log: append logical records
+    (`INSERT/UPDATE/DELETE_ROW`, `COMMIT`, `ABORT`, `CHECKPOINT`), fsync at commit, and
+    crash-safe replay that stops at the first torn/corrupt record (the crash point).
+    Tested against torn-tail and mid-record corruption. (Group commit, file rotation, and
+    checkpoint truncation are later additions.)
+  - Next: the memtable (in-memory write absorber) that consumes WAL records.
+
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).
   - ✅ Filtered-vector strategy **selector**: estimate selectivity → predict each

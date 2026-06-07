@@ -6,6 +6,7 @@ members = [
     "crates/ll-cost",
     "crates/ll-text",
     "crates/ll-graph",
+    "crates/ll-wal",
 ]
 
 [workspace.package]
