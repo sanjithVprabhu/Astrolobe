@@ -41,6 +41,13 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
     (pre/post/integrated-filter) instrumented with a distance-evaluation cost proxy.
     Run `cargo run --release -p ll-index --example filtered_bench`.
 
+- **`crates/ll-text`** — the full-text index (second modality).
+  - ✅ Tokenizer + inverted index, **BM25** scoring, boolean AND/OR matching.
+  - ✅ On-disk `Text` section (sorted term dictionary + delta/varint postings) with a
+    `TextView` that searches over the bytes; embeds in a `.vss` file. An end-to-end test
+    writes a `.vss` with a text column + Text section, reopens it, and runs BM25 from the
+    file. (FST term dictionary + PFOR-Delta/skip-list postings are later optimizations.)
+
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).
   - ✅ Filtered-vector strategy **selector**: estimate selectivity → predict each
