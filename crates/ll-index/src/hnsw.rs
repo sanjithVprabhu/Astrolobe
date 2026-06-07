@@ -23,14 +23,7 @@ pub enum Metric {
 /// Distance between two equal-length vectors under `metric`.
 pub fn distance(metric: Metric, a: &[f32], b: &[f32]) -> f32 {
     match metric {
-        Metric::L2 => a
-            .iter()
-            .zip(b)
-            .map(|(x, y)| {
-                let d = x - y;
-                d * d
-            })
-            .sum(),
+        Metric::L2 => crate::simd::l2_squared(a, b),
         Metric::Cosine => {
             let mut dot = 0f32;
             let mut na = 0f32;

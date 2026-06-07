@@ -1,8 +1,8 @@
 //! Small shared helpers for source implementations.
 
-/// Squared-L2 distance.
+/// Squared-L2 distance (SIMD-accelerated via ll-index).
 pub(crate) fn l2_sq(a: &[f32], b: &[f32]) -> f32 {
-    a.iter().zip(b).map(|(x, y)| (x - y) * (x - y)).sum()
+    ll_index::l2_squared(a, b)
 }
 
 /// Sort `(row_id, score)` and keep the top `k`. `ascending` for distances (smaller first),

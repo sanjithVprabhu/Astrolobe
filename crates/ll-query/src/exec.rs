@@ -207,13 +207,9 @@ fn choose_vector_strategy(
     if filters.is_empty() {
         return (Strategy::PostFilter, None, 1.0, 0);
     }
-    let matching = matching_rows(sources, filters, snapshot);
-    let total: usize = sources.iter().map(|s| s.all_rows(snapshot).len()).sum();
-    let sel = if total > 0 {
-        matching.len() as f64 / total as f64
-    } else {
-        1.0
-    };
+    // Estimate selectivity from a bounded sample (not a full scan) — wrong estimates only
+    // affect which strategy is chosen, never recall (pre-filter is exact, post over-fetches).
+    let (sel, total) = estimate_selectivity(sources, filters, snapshot);
     let base = (fetch as f64) * (total.max(2) as f64).log2();
     let strat = choose(
         sel,
@@ -225,17 +221,51 @@ fn choose_vector_strategy(
         },
         0.9,
     );
-    (strat, Some(matching), sel, total)
+    match strat {
+        // Post-filter doesn't need the match set, so skip the full scan entirely.
+        Strategy::PostFilter => (strat, None, sel, total),
+        // Pre-filter needs the actual matching rows; scan now.
+        _ => (strat, Some(matching_rows(sources, filters, snapshot)), sel, total),
+    }
+}
+
+/// Estimate predicate selectivity by sampling up to `SAMPLE` rows per source. Returns
+/// `(selectivity, total_rows)`.
+fn estimate_selectivity(sources: &[&dyn Source], filters: &[Predicate], snapshot: u64) -> (f64, usize) {
+    const SAMPLE: usize = 2048;
+    let mut seen = 0usize;
+    let mut hits = 0usize;
+    let mut total = 0usize;
+    for s in sources {
+        let rows = s.all_rows(snapshot);
+        total += rows.len();
+        let step = (rows.len() / SAMPLE).max(1);
+        let mut i = 0;
+        while i < rows.len() {
+            let id = rows[i];
+            if filters.iter().all(|p| {
+                s.scalar(id, p.col, snapshot)
+                    .map(|v| passes(&v, p.op, &p.value))
+                    .unwrap_or(false)
+            }) {
+                hits += 1;
+            }
+            seen += 1;
+            i += step;
+        }
+    }
+    let sel = if seen > 0 { hits as f64 / seen as f64 } else { 1.0 };
+    (sel, total)
 }
 
 /// Candidate count for post-filter: over-fetch ~`k / selectivity` (×3 safety) so enough
 /// matches survive the filter, clamped to `[k*4, total]`.
 fn post_fetch(k: usize, sel: f64, total: usize) -> usize {
-    let floor = (k * 4).min(total.max(1));
+    let floor = (k * 8).min(total.max(1));
     if sel <= 0.0 {
         return floor;
     }
-    (((k as f64 / sel) * 3.0).ceil() as usize).clamp(floor, total.max(floor))
+    (((k as f64 / sel) * 4.0).ceil() as usize).clamp(floor, total.max(floor))
 }
 
 /// Rows satisfying all scalar predicates, across sources (sorted, unique).

@@ -10,9 +10,11 @@ mod hnsw;
 mod page;
 mod quant;
 mod rng;
+mod simd;
 
 pub use filtered::{integrated, postfilter, prefilter, FilteredResult};
 pub use hnsw::{distance, Hnsw, HnswParams, Metric};
 pub use page::{serialize_hnsw, HnswView, IndexError, Neighbor};
 pub use quant::ScalarQuantizer;
 pub use rng::SplitMix64;
+pub use simd::l2_squared;
