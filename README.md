@@ -143,6 +143,14 @@ Two observations:
   architecture spec's predicted ~1,500. Selectivity estimation is therefore the whole
   game — exactly what the per-file centroid-distance cost model is built to provide.
 
+## Correctness
+
+Beyond per-feature tests, the suite includes **deterministic model-based simulation**
+(`ll-engine/tests/sim.rs`): random sequences of insert/update/delete/crash-recover/flush
+are checked against a reference oracle across many seeds — the TigerBeetle/FoundationDB
+discipline. And **parser robustness fuzzing** (`ll-format/tests/fuzz.rs`): `read_file`
+survives thousands of random, mutated, and truncated inputs without panicking.
+
 ## Build
 
 ```sh
