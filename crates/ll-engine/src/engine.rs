@@ -91,6 +91,13 @@ impl Engine {
     /// Recover an engine from an existing WAL: replay committed transactions into a fresh
     /// memtable and reopen the log for continued appends.
     pub fn recover<P: AsRef<Path>>(wal_path: P) -> io::Result<Self> {
+        Self::recover_after(wal_path, 0)
+    }
+
+    /// Recover applying only committed records with `lsn > checkpoint_lsn`. Records at or
+    /// below the checkpoint are already durable in flushed segments, so replaying them would
+    /// double-apply state the segments already hold. (Plain [`recover`] passes `0`.)
+    pub fn recover_after<P: AsRef<Path>>(wal_path: P, checkpoint_lsn: u64) -> io::Result<Self> {
         // Truncate any torn tail and reopen for appending; reuse the replay it returns.
         let (wal, r) = Wal::open_append(&wal_path)?;
 
@@ -105,7 +112,7 @@ impl Engine {
         let mut max_txn = 0u64;
         for rec in &r.records {
             max_txn = max_txn.max(rec.txn_id);
-            if committed.contains(&rec.txn_id) {
+            if rec.lsn > checkpoint_lsn && committed.contains(&rec.txn_id) {
                 if let Some((row_id, op)) = codec::decode(rec.rtype, &rec.payload) {
                     mem.apply(row_id, op, rec.lsn);
                 }
@@ -117,6 +124,19 @@ impl Engine {
             mem,
             next_txn: max_txn + 1,
         })
+    }
+
+    /// The next LSN the WAL will assign — everything below it is already written. Used as the
+    /// new base after a flush checkpoint.
+    pub fn next_lsn(&self) -> u64 {
+        self.wal.next_lsn()
+    }
+
+    /// Truncate the WAL, restarting LSNs at `base_lsn`, after a flush has made all prior
+    /// records durable in a segment. Correctness does not depend on this (recovery filters by
+    /// the manifest checkpoint LSN); it just bounds WAL growth.
+    pub fn checkpoint_wal(&mut self, base_lsn: u64) -> io::Result<()> {
+        self.wal.checkpoint_truncate(base_lsn)
     }
 
     /// Flush every visible row (live rows **and** tombstones) to a fully-indexed `.vss`

@@ -1,11 +1,12 @@
 //! The write-ahead log: a single LSN-ordered append log with fsync-on-commit durability
 //! and crash-safe replay.
 //!
-//! v0 scope: one WAL file, append + explicit fsync, full replay. Group commit, file
-//! rotation, and checkpoint-driven truncation are later additions.
+//! v0 scope: one WAL file, append + explicit fsync, full replay, and post-flush checkpoint
+//! truncation ([`Wal::checkpoint_truncate`]). Group commit and file rotation are later
+//! additions.
 
 use std::fs::{File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 
 use crate::record::{Record, RecordType};
@@ -74,6 +75,24 @@ impl Wal {
         let lsn = self.append(txn_id, RecordType::Commit, &[])?;
         self.sync()?;
         Ok(lsn)
+    }
+
+    /// Truncate the log to empty and restart LSNs at `base_lsn`, fsynced. Called after a
+    /// flush makes every prior record durable in a segment, so the WAL only needs to retain
+    /// writes that happen afterward. `base_lsn` must exceed every LSN already assigned, to
+    /// keep LSNs globally monotonic (the caller passes the post-flush [`Wal::next_lsn`]).
+    pub fn checkpoint_truncate(&mut self, base_lsn: u64) -> io::Result<()> {
+        self.file.set_len(0)?;
+        self.file.seek(SeekFrom::Start(0))?;
+        let mut header = Vec::with_capacity(HEADER_LEN);
+        header.extend_from_slice(&WAL_MAGIC.to_le_bytes());
+        header.extend_from_slice(&WAL_VERSION.to_le_bytes());
+        header.extend_from_slice(&[0u8; 2]); // reserved
+        header.extend_from_slice(&base_lsn.to_le_bytes());
+        self.file.write_all(&header)?;
+        self.file.sync_all()?;
+        self.next_lsn = base_lsn;
+        Ok(())
     }
 }
 

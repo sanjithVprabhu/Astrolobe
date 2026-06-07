@@ -4,11 +4,18 @@
 //! v0: one engine/WAL for the whole database; rows are tagged with a `table_id` system
 //! column and queries add an implicit `table_id = T` filter, so multiple tables share the
 //! segments. Flush persists the memtable to a new segment and resets it.
+//!
+//! Durability: [`Database::open`] reconstructs the database from disk — it loads the schema
+//! (catalog), the segment list and checkpoint LSN (manifest), and replays the WAL tail past
+//! the checkpoint into the memtable. Flush is crash-safe: the segment is fsynced, then the
+//! manifest is written atomically (carrying the new checkpoint LSN), then the WAL is
+//! truncated. Because recovery filters the WAL by the manifest's checkpoint LSN, a crash at
+//! any point never double-applies or loses committed data.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use ll_catalog::{Catalog, CatalogError, ColumnKind};
+use ll_catalog::{Catalog, ColumnKind};
 use ll_engine::{Engine, Row, Value};
 use ll_format::{read_file, LlFile};
 
@@ -20,6 +27,78 @@ use crate::source::Source;
 const SYS_TABLE_COL: u32 = u32::MAX - 1;
 /// Snapshot that sees all committed data (one below the `xmax = ∞` sentinel).
 const SNAPSHOT_LATEST: u64 = u64::MAX - 1;
+
+const WAL_NAME: &str = "wal.log";
+const CATALOG_NAME: &str = "catalog.bin";
+const MANIFEST_NAME: &str = "manifest.bin";
+const MANIFEST_MAGIC: u32 = u32::from_le_bytes(*b"LMAN");
+
+/// On-disk database state outside the WAL and segments: id/sequence counters, the LSN up to
+/// which data is durable in segments, and the ordered list of segment file names.
+#[derive(Debug, Default, Clone)]
+struct Manifest {
+    next_row_id: u64,
+    seg_seq: u64,
+    checkpoint_lsn: u64,
+    segments: Vec<String>,
+}
+
+impl Manifest {
+    fn encode(&self) -> Vec<u8> {
+        let mut b = Vec::new();
+        b.extend_from_slice(&MANIFEST_MAGIC.to_le_bytes());
+        b.extend_from_slice(&1u16.to_le_bytes()); // version
+        b.extend_from_slice(&self.next_row_id.to_le_bytes());
+        b.extend_from_slice(&self.seg_seq.to_le_bytes());
+        b.extend_from_slice(&self.checkpoint_lsn.to_le_bytes());
+        b.extend_from_slice(&(self.segments.len() as u32).to_le_bytes());
+        for name in &self.segments {
+            b.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            b.extend_from_slice(name.as_bytes());
+        }
+        b
+    }
+
+    fn decode(b: &[u8]) -> Option<Manifest> {
+        let mut p = 0usize;
+        let take = |p: &mut usize, n: usize| -> Option<&[u8]> {
+            let s = b.get(*p..*p + n)?;
+            *p += n;
+            Some(s)
+        };
+        if u32::from_le_bytes(take(&mut p, 4)?.try_into().ok()?) != MANIFEST_MAGIC {
+            return None;
+        }
+        let _version = u16::from_le_bytes(take(&mut p, 2)?.try_into().ok()?);
+        let next_row_id = u64::from_le_bytes(take(&mut p, 8)?.try_into().ok()?);
+        let seg_seq = u64::from_le_bytes(take(&mut p, 8)?.try_into().ok()?);
+        let checkpoint_lsn = u64::from_le_bytes(take(&mut p, 8)?.try_into().ok()?);
+        let count = u32::from_le_bytes(take(&mut p, 4)?.try_into().ok()?) as usize;
+        let mut segments = Vec::with_capacity(count);
+        for _ in 0..count {
+            let len = u16::from_le_bytes(take(&mut p, 2)?.try_into().ok()?) as usize;
+            segments.push(String::from_utf8(take(&mut p, len)?.to_vec()).ok()?);
+        }
+        Some(Manifest {
+            next_row_id,
+            seg_seq,
+            checkpoint_lsn,
+            segments,
+        })
+    }
+}
+
+/// Write `bytes` to `path` atomically: write a temp file, fsync it, rename over the target.
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
 
 /// A hybrid query expressed over column **names**.
 #[derive(Debug, Clone, Default)]
@@ -63,31 +142,87 @@ pub struct Database {
     engine: Engine,
     /// Flushed segments loaded once and kept resident (avoids re-reading per query).
     loaded: Vec<LlFile>,
+    /// Segment file names, parallel to `loaded`, for the manifest.
+    seg_names: Vec<String>,
     next_row_id: u64,
     seg_seq: u64,
 }
 
 impl Database {
-    /// Create a database rooted at `dir` (which must exist).
+    /// Create a fresh database rooted at `dir` (which must exist). Overwrites any existing
+    /// WAL; use [`Database::open`] to reopen a persisted database.
     pub fn create<P: AsRef<Path>>(dir: P) -> io::Result<Self> {
         let dir = dir.as_ref().to_path_buf();
-        let engine = Engine::create(dir.join("wal.log"), 1)?;
+        let engine = Engine::create(dir.join(WAL_NAME), 1)?;
         Ok(Database {
             dir,
             catalog: Catalog::new(),
             engine,
             loaded: Vec::new(),
+            seg_names: Vec::new(),
             next_row_id: 1,
             seg_seq: 0,
         })
     }
 
+    /// Reopen a database persisted at `dir`: load the schema and manifest, reload the
+    /// flushed segments, and replay the WAL tail (records past the checkpoint) into the
+    /// memtable. If there is no WAL yet, behaves like [`Database::create`].
+    pub fn open<P: AsRef<Path>>(dir: P) -> io::Result<Self> {
+        let dir = dir.as_ref().to_path_buf();
+        let wal_path = dir.join(WAL_NAME);
+        if !wal_path.exists() {
+            return Self::create(&dir);
+        }
+        let manifest = std::fs::read(dir.join(MANIFEST_NAME))
+            .ok()
+            .and_then(|b| Manifest::decode(&b))
+            .unwrap_or_default();
+        let catalog = Catalog::load(dir.join(CATALOG_NAME)).unwrap_or_else(|_| Catalog::new());
+        let engine = Engine::recover_after(&wal_path, manifest.checkpoint_lsn)?;
+
+        let mut loaded = Vec::new();
+        for name in &manifest.segments {
+            loaded.push(read_file(dir.join(name)).map_err(io::Error::other)?);
+        }
+        let seg_names = manifest.segments.clone();
+
+        // Derive next_row_id defensively from every id we know about, so a missing/stale
+        // manifest can never hand out an id that already exists.
+        let mut max_id = manifest.next_row_id.saturating_sub(1);
+        for f in &loaded {
+            if let Some(m) = f.translation_table.iter().copied().max() {
+                max_id = max_id.max(m);
+            }
+        }
+        for (id, _) in engine.memtable().live_rows() {
+            max_id = max_id.max(id);
+        }
+
+        Ok(Database {
+            dir,
+            catalog,
+            engine,
+            loaded,
+            seg_names,
+            next_row_id: max_id + 1,
+            seg_seq: manifest.seg_seq,
+        })
+    }
+
+    /// Define a table and persist the updated schema so a reopened database can resolve its
+    /// columns.
     pub fn create_table(
         &mut self,
         name: &str,
         columns: &[(&str, ColumnKind)],
-    ) -> Result<u32, CatalogError> {
-        self.catalog.create_table(name, columns)
+    ) -> io::Result<u32> {
+        let id = self
+            .catalog
+            .create_table(name, columns)
+            .map_err(|e| io::Error::other(format!("{e:?}")))?;
+        self.catalog.save(self.dir.join(CATALOG_NAME))?;
+        Ok(id)
     }
 
     /// Insert a row into `table` (values by column name). Returns the assigned row id.
@@ -111,14 +246,34 @@ impl Database {
         Ok(row_id)
     }
 
-    /// Flush the memtable to a new `.vss` segment and reset it.
+    /// Flush the memtable to a new `.vss` segment and reset it, crash-safely: write+fsync the
+    /// segment, record it (with the new checkpoint LSN) in the manifest atomically, then
+    /// truncate the WAL. A crash between any of these steps is safe — recovery filters the
+    /// WAL by the manifest's checkpoint LSN, so nothing is double-applied or lost.
     pub fn flush(&mut self) -> io::Result<()> {
-        let path = self.dir.join(format!("seg-{:05}.vss", self.seg_seq));
-        self.seg_seq += 1;
-        let n = self.engine.flush_to(&path)?;
-        if n > 0 {
-            self.loaded.push(read_file(&path).map_err(io::Error::other)?);
+        if self.engine.memtable().is_empty() {
+            return Ok(()); // nothing to persist
         }
+        let name = format!("seg-{:05}.vss", self.seg_seq);
+        let path = self.dir.join(&name);
+        let n = self.engine.flush_to(&path)?;
+        if n == 0 {
+            return Ok(());
+        }
+        self.seg_seq += 1;
+        self.loaded.push(read_file(&path).map_err(io::Error::other)?);
+        self.seg_names.push(name);
+
+        // Everything written so far is now durable in the segment.
+        let new_base = self.engine.next_lsn();
+        let manifest = Manifest {
+            next_row_id: self.next_row_id,
+            seg_seq: self.seg_seq,
+            checkpoint_lsn: new_base.saturating_sub(1),
+            segments: self.seg_names.clone(),
+        };
+        atomic_write(&self.dir.join(MANIFEST_NAME), &manifest.encode())?;
+        self.engine.checkpoint_wal(new_base)?;
         self.engine.reset_memtable();
         Ok(())
     }
