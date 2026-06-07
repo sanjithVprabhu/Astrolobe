@@ -1,0 +1,12 @@
+//! `ll-index` — index algorithms for LL.
+//!
+//! Currently: in-memory HNSW (build + search). Upcoming: int8 quantization with
+//! full-precision rerank, the on-disk HNSW page layout (byte-layout §3.1), and BFS
+//! reordering. The on-disk format framing itself lives in `ll-format`; this crate owns
+//! the index *algorithms* and (later) the parsing of index section bytes.
+
+mod hnsw;
+mod rng;
+
+pub use hnsw::{distance, Hnsw, HnswParams, Metric};
+pub use rng::SplitMix64;

@@ -23,8 +23,12 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
     I32 / I64 / F32 / F64 / Utf8 / TimestampNanos.
   - ✅ Step 3: f32 vector column chunks (fixed dimension, nulls for pending embeddings,
     per-page centroid + max-radius zone maps for vector pruning).
-  - Next: the HNSW section (int8-quantized pages + full-precision rerank), where the
-    filtered-vector benchmark lives.
+
+- **`crates/ll-index`** — index algorithms.
+  - ✅ In-memory HNSW (build + search), deterministic (seeded), with recall@k tested
+    against brute-force ground truth (recall@10 = 1.0 on 1500×24-d random vectors).
+  - Next: int8 quantization + full-precision rerank → on-disk HNSW page layout
+    (byte-layout §3.1) → BFS reorder → the filtered-vector benchmark.
 
 ## Build
 
