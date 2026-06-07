@@ -359,11 +359,12 @@ clear corruption error and marks the file suspect rather than returning bad data
 
 ## 8. Implementation order for this file format (Step 1)
 
-1. Preamble + footer + trailer round-trip (write → read → verify CRCs) with an empty
-   file. Establishes the skeleton and the FlatBuffers schema.
-2. Scalar column chunks (plain + nulls), zone maps, translation table. Add dict/RLE/
-   delta/FOR encodings behind the `encoding` byte.
-3. Vector column chunks (f32) + int8 quantization path.
+1. ✅ Preamble + footer + trailer round-trip (write → read → verify CRCs) with an empty
+   file. Establishes the skeleton and the footer schema.
+2. ✅ Scalar column chunks (plain + nulls), per-page zone maps, translation table.
+   (Still TODO: dict/RLE/delta/FOR encodings behind the `encoding` byte; per-page ZSTD
+   compression — v0 pages are stored uncompressed.)
+3. Vector column chunks (f32) + int8 quantization path.  ⟵ next
 4. HNSW section: build from a flat vector set, fixed-slot pages, upper blob, rerank.
 5. Text section: FST + PFOR-Delta postings + skip lists + score-aug aux.
 6. Edge section: forward CSR + properties, then reverse + bloom, then compressed MVCC.

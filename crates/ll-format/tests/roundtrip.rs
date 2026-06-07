@@ -9,8 +9,10 @@ fn roundtrip_with_rows() {
     let meta = sample_meta(5);
     let translation: Vec<u64> = vec![100, 101, 102, 103, 104];
 
-    write_file(&tmp.0, &meta, &translation).expect("write");
+    write_file(&tmp.0, &meta, &[], &translation).expect("write");
     let file = read_file(&tmp.0).expect("read");
+
+    assert!(file.columns.is_empty());
 
     // Preamble round-trips.
     assert_eq!(file.preamble.file_uuid, meta.file_uuid);
@@ -38,7 +40,7 @@ fn roundtrip_empty() {
     let tmp = TempPath::new("empty");
     let meta = sample_meta(0);
 
-    write_file(&tmp.0, &meta, &[]).expect("write");
+    write_file(&tmp.0, &meta, &[], &[]).expect("write");
     let file = read_file(&tmp.0).expect("read");
 
     assert_eq!(file.preamble.row_count, 0);
@@ -52,6 +54,6 @@ fn rejects_translation_length_mismatch() {
     let tmp = TempPath::new("mismatch");
     let meta = sample_meta(3);
     // Only 2 entries for a row_count of 3.
-    let err = write_file(&tmp.0, &meta, &[1, 2]).unwrap_err();
+    let err = write_file(&tmp.0, &meta, &[], &[1, 2]).unwrap_err();
     assert!(matches!(err, ll_format::FormatError::Decode(_)));
 }

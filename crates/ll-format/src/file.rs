@@ -1,23 +1,39 @@
 //! The file spine: write/read a complete LL file consisting of the preamble, the
-//! TranslationTable section, the footer, and the 16-byte trailer.
+//! column-chunk sections, the TranslationTable section, the footer, and the 16-byte
+//! trailer.
 //!
-//! Column-chunk and embedded-index regions are not yet implemented (next milestones);
-//! the spine is structured so they slot in between the preamble and the footer without
-//! changing this code's shape.
+//! Embedded-index sections (HNSW/text/edge) are upcoming milestones; they slot in as
+//! additional sections without changing this code's shape.
 
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use crate::checksum::crc32c;
+use crate::column::{decode_column_chunk, encode_column_chunk, Column, DEFAULT_ROWS_PER_PAGE};
 use crate::error::{FormatError, Result};
 use crate::footer::{Footer, MvccSummary, SectionEncoding, SectionEntry, SectionType};
-use crate::preamble::{Preamble, MAGIC, PREAMBLE_LEN};
+use crate::preamble::{Preamble, FORMAT_VERSION, MAGIC, PREAMBLE_LEN};
 
 /// Size of the fixed trailer at the end of the file.
 pub const TRAILER_LEN: usize = 16;
 
-/// Everything the caller supplies to write a file (besides the row data itself).
+/// Tunables for writing a file.
+#[derive(Debug, Clone)]
+pub struct WriteOptions {
+    /// Maximum rows per column-chunk page.
+    pub rows_per_page: u32,
+}
+
+impl Default for WriteOptions {
+    fn default() -> Self {
+        WriteOptions {
+            rows_per_page: DEFAULT_ROWS_PER_PAGE,
+        }
+    }
+}
+
+/// Everything the caller supplies to write a file (besides the columns and translation).
 #[derive(Debug, Clone)]
 pub struct FileMeta {
     pub file_uuid: [u8; 16],
@@ -32,22 +48,35 @@ pub struct FileMeta {
 }
 
 /// A fully-read LL file.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct LlFile {
     pub preamble: Preamble,
     pub footer: Footer,
+    /// Column chunks in section order.
+    pub columns: Vec<Column>,
     /// `translation_table[local_offset] == global_row_id`.
     pub translation_table: Vec<u64>,
 }
 
-/// Write a complete file at `path` (atomically via temp-then-rename).
-///
-/// `translation_table` maps each `local_offset` to its stable `global_row_id`; its
-/// length must equal `meta.row_count`.
+/// Write a complete file at `path` with default [`WriteOptions`].
 pub fn write_file<P: AsRef<Path>>(
     path: P,
     meta: &FileMeta,
+    columns: &[Column],
     translation_table: &[u64],
+) -> Result<()> {
+    write_file_with(path, meta, columns, translation_table, &WriteOptions::default())
+}
+
+/// Write a complete file at `path` (atomically via temp-then-rename).
+///
+/// Every column's value count and `translation_table.len()` must equal `meta.row_count`.
+pub fn write_file_with<P: AsRef<Path>>(
+    path: P,
+    meta: &FileMeta,
+    columns: &[Column],
+    translation_table: &[u64],
+    opts: &WriteOptions,
 ) -> Result<()> {
     if translation_table.len() as u64 != meta.row_count {
         return Err(FormatError::Decode(format!(
@@ -56,8 +85,20 @@ pub fn write_file<P: AsRef<Path>>(
             meta.row_count
         )));
     }
+    for col in columns {
+        if col.values.len() as u64 != meta.row_count {
+            return Err(FormatError::Decode(format!(
+                "column {} has {} values but row_count is {}",
+                col.column_id,
+                col.values.len(),
+                meta.row_count
+            )));
+        }
+    }
 
     let mut buf: Vec<u8> = Vec::new();
+    let mut sections: Vec<SectionEntry> = Vec::new();
+    let mut zone_maps = Vec::new();
 
     // [0] Preamble.
     let preamble = Preamble {
@@ -71,6 +112,23 @@ pub fn write_file<P: AsRef<Path>>(
     buf.extend_from_slice(&preamble.encode());
     debug_assert_eq!(buf.len(), PREAMBLE_LEN);
 
+    // [1] Column-chunk sections.
+    for col in columns {
+        let encoded = encode_column_chunk(col, opts.rows_per_page);
+        let offset = buf.len() as u64;
+        let crc = crc32c(&encoded.bytes);
+        buf.extend_from_slice(&encoded.bytes);
+        sections.push(SectionEntry {
+            kind: SectionType::ColumnChunk,
+            encoding: SectionEncoding::Plain,
+            column_id: col.column_id,
+            offset,
+            length: encoded.bytes.len() as u64,
+            crc32: crc,
+        });
+        zone_maps.extend(encoded.zone_maps);
+    }
+
     // [4] TranslationTable section (Plain u64 encoding in v0).
     let tt_offset = buf.len() as u64;
     let mut tt_body = Vec::with_capacity(translation_table.len() * 8);
@@ -79,26 +137,26 @@ pub fn write_file<P: AsRef<Path>>(
     }
     let tt_crc = crc32c(&tt_body);
     buf.extend_from_slice(&tt_body);
-
-    let sections = vec![SectionEntry {
+    sections.push(SectionEntry {
         kind: SectionType::TranslationTable,
         encoding: SectionEncoding::Plain,
         column_id: 0,
         offset: tt_offset,
         length: tt_body.len() as u64,
         crc32: tt_crc,
-    }];
+    });
 
     // [5] Footer.
     let footer = Footer {
         file_uuid: meta.file_uuid,
-        format_version: crate::preamble::FORMAT_VERSION,
+        format_version: FORMAT_VERSION,
         min_lsn: meta.min_lsn,
         max_lsn: meta.max_lsn,
         row_count: meta.row_count,
         schema_fingerprint: meta.schema_fingerprint,
         schema_blob: meta.schema_blob.clone(),
         sections,
+        zone_maps,
         mvcc: meta.mvcc,
         writer_version: meta.writer_version.clone(),
     };
@@ -154,8 +212,6 @@ pub fn read_file<P: AsRef<Path>>(path: P) -> Result<LlFile> {
 
     // [0] Preamble.
     let preamble = Preamble::decode(&bytes[0..PREAMBLE_LEN])?;
-
-    // Cross-check the duplicated invariants.
     if preamble.row_count != footer.row_count {
         return Err(FormatError::Decode(format!(
             "row_count mismatch: preamble {} vs footer {}",
@@ -163,7 +219,16 @@ pub fn read_file<P: AsRef<Path>>(path: P) -> Result<LlFile> {
         )));
     }
     if preamble.file_uuid != footer.file_uuid {
-        return Err(FormatError::Decode("file_uuid mismatch preamble vs footer".into()));
+        return Err(FormatError::Decode(
+            "file_uuid mismatch preamble vs footer".into(),
+        ));
+    }
+
+    // [1] Column-chunk sections (in directory order), each CRC-verified then decoded.
+    let mut columns = Vec::new();
+    for entry in footer.sections.iter().filter(|s| s.kind == SectionType::ColumnChunk) {
+        let body = section_body(&bytes, entry, "ColumnChunk")?;
+        columns.push(decode_column_chunk(body)?);
     }
 
     // [4] TranslationTable section.
@@ -175,33 +240,33 @@ pub fn read_file<P: AsRef<Path>>(path: P) -> Result<LlFile> {
     Ok(LlFile {
         preamble,
         footer,
+        columns,
         translation_table: tt,
     })
 }
 
-fn read_translation_table(
-    bytes: &[u8],
-    entry: &SectionEntry,
-    row_count: u64,
-) -> Result<Vec<u64>> {
+/// Slice a section's body, validating its bounds and CRC32C.
+fn section_body<'a>(bytes: &'a [u8], entry: &SectionEntry, name: &str) -> Result<&'a [u8]> {
     let start = entry.offset as usize;
     let end = start
         .checked_add(entry.length as usize)
-        .ok_or(FormatError::Truncated("translation section length overflow"))?;
-    if end > bytes.len() {
-        return Err(FormatError::Truncated("translation section beyond file"));
-    }
-    let body = &bytes[start..end];
-
-    let crc_found = crc32c(body);
-    if crc_found != entry.crc32 {
+        .ok_or(FormatError::Truncated("section length overflow"))?;
+    let body = bytes
+        .get(start..end)
+        .ok_or(FormatError::Truncated("section beyond file"))?;
+    let found = crc32c(body);
+    if found != entry.crc32 {
         return Err(FormatError::SectionCrcMismatch {
-            section: "TranslationTable".into(),
+            section: name.to_string(),
             expected: entry.crc32,
-            found: crc_found,
+            found,
         });
     }
+    Ok(body)
+}
 
+fn read_translation_table(bytes: &[u8], entry: &SectionEntry, row_count: u64) -> Result<Vec<u64>> {
+    let body = section_body(bytes, entry, "TranslationTable")?;
     if !body.len().is_multiple_of(8) {
         return Err(FormatError::Decode(
             "translation section not a multiple of 8 bytes".into(),

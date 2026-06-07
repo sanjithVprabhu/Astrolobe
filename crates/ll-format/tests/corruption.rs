@@ -7,7 +7,7 @@ use ll_format::{read_file, write_file, FormatError, PREAMBLE_LEN, TRAILER_LEN};
 fn corrupt_and_read(tag: &str, rows: u64, translation: &[u64], mutate: impl Fn(usize) -> usize) -> FormatError {
     let src = TempPath::new(tag);
     let meta = sample_meta(rows);
-    write_file(&src.0, &meta, translation).expect("write");
+    write_file(&src.0, &meta, &[], translation).expect("write");
 
     let mut bytes = std::fs::read(&src.0).expect("read raw");
     let idx = mutate(bytes.len());

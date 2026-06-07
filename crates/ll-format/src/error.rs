@@ -21,6 +21,13 @@ pub enum FormatError {
         expected: u32,
         found: u32,
     },
+    /// A column-chunk page's CRC32C did not match — that page's bytes are corrupt.
+    PageCrcMismatch {
+        column_id: u32,
+        page_index: u32,
+        expected: u32,
+        found: u32,
+    },
     /// The file is shorter than a structure requires.
     Truncated(&'static str),
     /// A field could not be decoded (bad enum tag, length mismatch, etc.).
@@ -46,6 +53,15 @@ impl fmt::Display for FormatError {
             } => write!(
                 f,
                 "section '{section}' CRC mismatch: expected {expected:#010x}, found {found:#010x}"
+            ),
+            FormatError::PageCrcMismatch {
+                column_id,
+                page_index,
+                expected,
+                found,
+            } => write!(
+                f,
+                "column {column_id} page {page_index} CRC mismatch: expected {expected:#010x}, found {found:#010x}"
             ),
             FormatError::Truncated(what) => write!(f, "truncated file: {what}"),
             FormatError::Decode(msg) => write!(f, "decode error: {msg}"),

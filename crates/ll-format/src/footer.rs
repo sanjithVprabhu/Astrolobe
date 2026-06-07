@@ -71,6 +71,22 @@ pub struct SectionEntry {
     pub crc32: u32,
 }
 
+/// Per-column, per-page statistics used for predicate pushdown / file & page pruning.
+/// `min`/`max` are typed little-endian bytes (empty when the page has no non-null value).
+/// `centroid`/`max_radius` are populated for vector columns (empty/0 for scalars).
+#[derive(Debug, Clone, PartialEq)]
+pub struct ZoneMap {
+    pub column_id: u32,
+    pub page_index: u32,
+    pub min: Vec<u8>,
+    pub max: Vec<u8>,
+    pub null_count: u64,
+    pub distinct_estimate: u64,
+    pub total: u64,
+    pub centroid: Vec<f32>,
+    pub max_radius: f32,
+}
+
 /// Snapshot of MVCC bounds across the file, for fast snapshot pruning.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct MvccSummary {
@@ -82,7 +98,7 @@ pub struct MvccSummary {
 
 /// The file footer. `zone_maps`, `blooms`, and `compression_dicts` are reserved (empty)
 /// in v0 but encoded as explicit zero counts so the layout is forward-stable.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Footer {
     pub file_uuid: [u8; 16],
     pub format_version: u16,
@@ -92,6 +108,7 @@ pub struct Footer {
     pub schema_fingerprint: u64,
     pub schema_blob: Vec<u8>,
     pub sections: Vec<SectionEntry>,
+    pub zone_maps: Vec<ZoneMap>,
     pub mvcc: MvccSummary,
     pub writer_version: String,
 }
@@ -124,8 +141,23 @@ impl Footer {
             w.u32(s.crc32);
         }
 
+        w.u32(self.zone_maps.len() as u32);
+        for z in &self.zone_maps {
+            w.u32(z.column_id);
+            w.u32(z.page_index);
+            w.lp_bytes(&z.min);
+            w.lp_bytes(&z.max);
+            w.u64(z.null_count);
+            w.u64(z.distinct_estimate);
+            w.u64(z.total);
+            w.u32(z.centroid.len() as u32);
+            for f in &z.centroid {
+                w.u32(f.to_bits());
+            }
+            w.u32(z.max_radius.to_bits());
+        }
+
         // Reserved collections (v0): explicit zero counts.
-        w.u32(0); // zone_maps
         w.u32(0); // blooms
         w.u32(0); // compression_dicts
 
@@ -178,8 +210,37 @@ impl Footer {
             });
         }
 
+        let zone_map_count = r.u32()? as usize;
+        let mut zone_maps = Vec::with_capacity(zone_map_count);
+        for _ in 0..zone_map_count {
+            let column_id = r.u32()?;
+            let page_index = r.u32()?;
+            let min = r.lp_bytes()?;
+            let max = r.lp_bytes()?;
+            let null_count = r.u64()?;
+            let distinct_estimate = r.u64()?;
+            let total = r.u64()?;
+            let centroid_len = r.u32()? as usize;
+            let mut centroid = Vec::with_capacity(centroid_len);
+            for _ in 0..centroid_len {
+                centroid.push(f32::from_bits(r.u32()?));
+            }
+            let max_radius = f32::from_bits(r.u32()?);
+            zone_maps.push(ZoneMap {
+                column_id,
+                page_index,
+                min,
+                max,
+                null_count,
+                distinct_estimate,
+                total,
+                centroid,
+                max_radius,
+            });
+        }
+
         // Reserved collections — must currently be empty.
-        for name in ["zone_maps", "blooms", "compression_dicts"] {
+        for name in ["blooms", "compression_dicts"] {
             let n = r.u32()?;
             if n != 0 {
                 return Err(FormatError::Decode(format!(
@@ -205,6 +266,7 @@ impl Footer {
             schema_fingerprint,
             schema_blob,
             sections,
+            zone_maps,
             mvcc,
             writer_version,
         })

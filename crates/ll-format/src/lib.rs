@@ -18,12 +18,16 @@ mod codec;
 pub mod checksum;
 pub mod error;
 
+mod column;
 mod file;
 mod footer;
 mod preamble;
+mod types;
 
 pub use checksum::crc32c;
+pub use column::{Column, DEFAULT_ROWS_PER_PAGE};
 pub use error::{FormatError, Result};
-pub use file::{read_file, write_file, FileMeta, LlFile, TRAILER_LEN};
-pub use footer::{Footer, MvccSummary, SectionEncoding, SectionEntry, SectionType};
+pub use file::{read_file, write_file, write_file_with, FileMeta, LlFile, WriteOptions, TRAILER_LEN};
+pub use footer::{Footer, MvccSummary, SectionEncoding, SectionEntry, SectionType, ZoneMap};
 pub use preamble::{Preamble, FORMAT_VERSION, MAGIC, PREAMBLE_LEN};
+pub use types::{ColumnValues, LogicalType};
