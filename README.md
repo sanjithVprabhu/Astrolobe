@@ -153,6 +153,28 @@ input — `read_file` (`ll-format`) and every index view (`HnswView`/`TextView`/
 survive thousands of random, mutated, and truncated byte inputs without panicking
 (checked reads, validated regions, bounded loops).
 
+## Benchmarks
+
+`cargo run --release -p ll-query --example query_bench` — filtered vector search at 20k×32-d
+through the full query path, vs exact filtered ground truth. **OURS** = the unified executor
+(cost model auto-picks pre/post-filter); **NAIVE** = HNSW top-k then filter (what a vector
+DB + `WHERE` does):
+
+| selectivity | matched | strategy | OURS recall | NAIVE recall |
+|---|---|---|---|---|
+| 0.005 | 120 | PreFilter | **1.000** | 0.047 |
+| 0.02 | 435 | PreFilter | **1.000** | 0.237 |
+| 0.05 | 1061 | PreFilter | **1.000** | 0.513 |
+| 0.10 | 2139 | PreFilter | **1.000** | 0.870 |
+| 0.25 | 5051 | PostFilter | **1.000** | 1.000 |
+| 1.00 | 20000 | PostFilter | **1.000** | 1.000 |
+
+The differentiator, quantified: **filtered vector search stays correct at every selectivity**
+because the cost model picks the right strategy, while the naive approach collapses to ~5%
+recall when the filter is selective. (v0 caveats: single-threaded, no SIMD; selectivity
+estimated by an exact scan — the `ll-cost` histogram removes that in production. Comparative
+benchmarks vs pgvector/Qdrant are the next benchmark milestone.)
+
 ## Build
 
 ```sh

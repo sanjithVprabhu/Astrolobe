@@ -113,9 +113,19 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
 
     if let Some((col, query)) = &q.vector {
         // Cost-model decides pre/post-filter when there are scalar predicates.
-        let (strategy, matching) = choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
+        let (strategy, matching, sel, total) =
+            choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
         let ranked = match strategy {
-            Strategy::PostFilter => postfilter_vector(sources, *col, query, fetch, snapshot),
+            Strategy::PostFilter => {
+                // Over-fetch ~k/selectivity so enough matches survive the filter (a fixed
+                // k*4 under-fetches at moderate selectivity → recall loss).
+                let pf = if q.filters.is_empty() {
+                    fetch
+                } else {
+                    post_fetch(q.k, sel, total)
+                };
+                postfilter_vector(sources, *col, query, pf, snapshot)
+            }
             // PreFilter (and Integrated, conservatively) → exact distance over matching rows.
             _ => prefilter_vector(sources, *col, query, matching.as_deref().unwrap_or(&[]), snapshot),
         };
@@ -186,15 +196,16 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
 /// plain post-filter (ANN). Otherwise estimate selectivity (exact scan in v0; a stored
 /// histogram avoids the scan in production) and let `ll-cost` pick. Returns the strategy
 /// and, when pre-filtering, the matching row set (computed once, reused).
+#[allow(clippy::type_complexity)]
 fn choose_vector_strategy(
     sources: &[&dyn Source],
     filters: &[Predicate],
     k: usize,
     fetch: usize,
     snapshot: u64,
-) -> (Strategy, Option<Vec<u64>>) {
+) -> (Strategy, Option<Vec<u64>>, f64, usize) {
     if filters.is_empty() {
-        return (Strategy::PostFilter, None);
+        return (Strategy::PostFilter, None, 1.0, 0);
     }
     let matching = matching_rows(sources, filters, snapshot);
     let total: usize = sources.iter().map(|s| s.all_rows(snapshot).len()).sum();
@@ -214,7 +225,17 @@ fn choose_vector_strategy(
         },
         0.9,
     );
-    (strat, Some(matching))
+    (strat, Some(matching), sel, total)
+}
+
+/// Candidate count for post-filter: over-fetch ~`k / selectivity` (×3 safety) so enough
+/// matches survive the filter, clamped to `[k*4, total]`.
+fn post_fetch(k: usize, sel: f64, total: usize) -> usize {
+    let floor = (k * 4).min(total.max(1));
+    if sel <= 0.0 {
+        return floor;
+    }
+    (((k as f64 / sel) * 3.0).ceil() as usize).clamp(floor, total.max(floor))
 }
 
 /// Rows satisfying all scalar predicates, across sources (sorted, unique).
@@ -284,7 +305,7 @@ pub fn explain_plan(sources: &[&dyn Source], q: &Query, snapshot: u64) -> String
     let mut s = q.explain(sources.len());
     if q.vector.is_some() && !q.filters.is_empty() {
         let fetch = q.k.max(1) * 4;
-        let (strat, _) = choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
+        let (strat, _, _, _) = choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
         s.push_str(&format!(" [vector strategy: {strat:?}]"));
     }
     s
