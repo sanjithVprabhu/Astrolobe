@@ -337,32 +337,128 @@ impl<'a> HnswView<'a> {
         }
     }
 
-    /// Quantized-traversal search. Returns up to `ef` candidates ascending by quantized
-    /// distance; the caller reranks against full-precision vectors via `local_offset`.
+    /// Quantized-traversal search; the caller reranks via `local_offset`.
     pub fn search(&self, query: &[f32], ef: usize) -> Vec<Neighbor> {
+        self.search_inner(query, ef, |_| true).0
+    }
+
+    /// Like [`HnswView::search`] but also returns the number of distance evaluations
+    /// performed — a hardware-independent cost proxy for the filtered-search benchmark.
+    pub fn search_counted(&self, query: &[f32], ef: usize) -> (Vec<Neighbor>, usize) {
+        self.search_inner(query, ef, |_| true)
+    }
+
+    /// Integrated-filter search: traversal explores the graph for connectivity, but only
+    /// rows satisfying `admit(local_offset)` enter the result set. Returns the candidates
+    /// (all satisfying the predicate) and the distance-evaluation count.
+    pub fn search_filtered(
+        &self,
+        query: &[f32],
+        ef: usize,
+        admit: impl Fn(u32) -> bool,
+    ) -> (Vec<Neighbor>, usize) {
+        self.search_inner(query, ef, admit)
+    }
+
+    fn search_inner<A: Fn(u32) -> bool>(
+        &self,
+        query: &[f32],
+        ef: usize,
+        admit: A,
+    ) -> (Vec<Neighbor>, usize) {
         if self.num_nodes == 0 {
-            return Vec::new();
+            return (Vec::new(), 0);
         }
         let qq = self.quant.quantize(query);
-        let node_dist = |id: u32| self.quant.l2_quantized(&qq, self.code(id));
+        let evals = std::cell::Cell::new(0usize);
+        let node_dist = |id: u32| {
+            evals.set(evals.get() + 1);
+            self.quant.l2_quantized(&qq, self.code(id))
+        };
+        let mut scratch = Vec::new();
 
         let mut ep = self.entry_point;
         let max_level = self.num_levels.saturating_sub(1);
-        let mut scratch = Vec::new();
         for lc in (1..=max_level).rev() {
             let w = self.search_layer(&node_dist, &[ep], 1, lc, &mut scratch);
             if let Some(best) = w.first() {
                 ep = best.id;
             }
         }
-        let w = self.search_layer(&node_dist, &[ep], ef, 0, &mut scratch);
-        w.into_iter()
+        let w = self.beam_layer0_gated(&node_dist, &[ep], ef, &admit, &mut scratch);
+        let out = w
+            .into_iter()
             .map(|c| Neighbor {
                 hnsw_node_id: c.id,
                 local_offset: self.local_offset(c.id),
                 quantized_dist: c.dist,
             })
-            .collect()
+            .collect();
+        (out, evals.get())
+    }
+
+    /// Layer-0 beam where every visited node is traversed (for connectivity) but only
+    /// `admit`-passing nodes enter the result heap. With `admit = |_| true` this is the
+    /// ordinary unfiltered beam.
+    fn beam_layer0_gated<F: Fn(u32) -> f32, A: Fn(u32) -> bool>(
+        &self,
+        node_dist: &F,
+        entry_points: &[u32],
+        ef: usize,
+        admit: &A,
+        scratch: &mut Vec<u32>,
+    ) -> Vec<VCand> {
+        let mut visited: HashSet<u32> = HashSet::new();
+        let mut frontier: BinaryHeap<std::cmp::Reverse<VCand>> = BinaryHeap::new();
+        let mut results: BinaryHeap<VCand> = BinaryHeap::new();
+
+        for &e in entry_points {
+            let c = VCand {
+                dist: node_dist(e),
+                id: e,
+            };
+            visited.insert(e);
+            frontier.push(std::cmp::Reverse(c));
+            if admit(self.local_offset(e)) {
+                results.push(c);
+                if results.len() > ef {
+                    results.pop();
+                }
+            }
+        }
+
+        while let Some(std::cmp::Reverse(current)) = frontier.pop() {
+            if results.len() >= ef {
+                if let Some(top) = results.peek() {
+                    if current.dist > top.dist {
+                        break;
+                    }
+                }
+            }
+            self.neighbors(current.id, 0, scratch);
+            let neighbors: Vec<u32> = scratch.clone();
+            for nb in neighbors {
+                if visited.insert(nb) {
+                    let d = node_dist(nb);
+                    let farthest = if results.len() >= ef {
+                        results.peek().map(|c| c.dist).unwrap_or(f32::INFINITY)
+                    } else {
+                        f32::INFINITY
+                    };
+                    if d < farthest || results.len() < ef {
+                        frontier.push(std::cmp::Reverse(VCand { dist: d, id: nb }));
+                    }
+                    if admit(self.local_offset(nb)) {
+                        let c = VCand { dist: d, id: nb };
+                        results.push(c);
+                        if results.len() > ef {
+                            results.pop();
+                        }
+                    }
+                }
+            }
+        }
+        results.into_sorted_vec()
     }
 
     fn search_layer<F: Fn(u32) -> f32>(

@@ -5,11 +5,13 @@
 //! reordering. The on-disk format framing itself lives in `ll-format`; this crate owns
 //! the index *algorithms* and (later) the parsing of index section bytes.
 
+mod filtered;
 mod hnsw;
 mod page;
 mod quant;
 mod rng;
 
+pub use filtered::{integrated, postfilter, prefilter, FilteredResult};
 pub use hnsw::{distance, Hnsw, HnswParams, Metric};
 pub use page::{serialize_hnsw, HnswView, IndexError, Neighbor};
 pub use quant::ScalarQuantizer;

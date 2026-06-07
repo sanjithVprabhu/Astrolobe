@@ -32,8 +32,28 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
   - ✅ On-disk HNSW section (byte-layout §3.1) with BFS reordering: serialize the graph
     to bytes and search over them via `HnswView` — recall@10 = 1.0 preserved across the
     graph → bytes → graph round-trip.
-  - Next: the filtered-vector benchmark (pre/post/integrated-filter), then wiring HNSW
-    sections into the `.lldb` file via `ll-format`.
+  - ✅ **Filtered vector search** — the thesis validation. Three strategies
+    (pre/post/integrated-filter) instrumented with a distance-evaluation cost proxy.
+    Run `cargo run --release -p ll-index --example filtered_bench`.
+  - Next: wire HNSW sections into the `.lldb` file via `ll-format` (opaque sections).
+
+### Filtered-vector benchmark (the core result)
+
+`examples/filtered_bench.rs` sweeps predicate selectivity over 5000×32-d vectors. The
+finding that justifies a cost-based optimizer — **no single strategy wins everywhere**:
+
+| selectivity (≈ rows matching) | cost-optimal strategy | note |
+|---|---|---|
+| ≤ 0.25 (≲1,400 rows) | **pre-filter** | exact (recall 1.0), fewest distance evals |
+| ≥ 0.5 | **post-filter** | HNSW candidate cost (~1,400) beats scanning all matches |
+
+Two observations:
+- **Post-filter recall collapses at low selectivity** (recall ≈ 0.02 at selectivity 0.002):
+  this is the failure mode of naive `ORDER BY dist LIMIT k ... WHERE` vector search.
+  **Integrated-filter stays at recall 1.0** but pays full-graph traversal there.
+- The pre-filter ⇄ HNSW crossover lands at **~1,300–1,400 matching rows**, matching the
+  architecture spec's predicted ~1,500. Selectivity estimation is therefore the whole
+  game — exactly what the per-file centroid-distance cost model is built to provide.
 
 ## Build
 
