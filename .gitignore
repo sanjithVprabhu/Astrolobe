@@ -1,0 +1,7 @@
+/target
+**/*.rs.bk
+*.lldb
+*.lldb.tmp
+
+# Private brainstorm transcript — never publish
+TechSpec/claudeAITelemetry

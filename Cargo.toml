@@ -1,0 +1,14 @@
+[workspace]
+resolver = "2"
+members = ["crates/ll-format"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2021"
+license = "Apache-2.0"
+repository = ""
+authors = ["LL contributors"]
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
