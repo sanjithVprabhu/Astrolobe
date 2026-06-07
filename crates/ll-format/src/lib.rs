@@ -1,6 +1,6 @@
-//! `ll-format` — the LL on-disk file format.
+//! `ll-format` — the VSS on-disk file format (Versioned Storage Substrate, `.vss`).
 //!
-//! This crate owns the bytes of an immutable LL data file: the preamble, column-chunk
+//! This crate owns the bytes of an immutable VSS data file: the preamble, column-chunk
 //! and embedded-index regions, the section directory, the footer, and the three-layer
 //! CRC32C checksums. It is the foundation every other layer (WAL, memtable, query
 //! engine) reads and writes through.

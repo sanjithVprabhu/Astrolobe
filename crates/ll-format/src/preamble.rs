@@ -4,8 +4,9 @@
 
 use crate::error::{FormatError, Result};
 
-/// Magic number bracketing the file: ASCII "LLDB".
-pub const MAGIC: u32 = 0x4C4C_4442;
+/// Magic number bracketing the file: on-disk bytes `VSS1` — the VSS (Versioned Storage
+/// Substrate) format that LL writes, with extension `.vss`.
+pub const MAGIC: u32 = u32::from_le_bytes(*b"VSS1");
 /// On-disk format version this crate writes and can read.
 pub const FORMAT_VERSION: u16 = 1;
 /// Preamble size in bytes (fixed).

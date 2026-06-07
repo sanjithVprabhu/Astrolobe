@@ -8,7 +8,7 @@
 //! v0 simplifications: slots are packed flat (slot `i` at `pages_off + i*slot_size`),
 //! which preserves O(1) lookup; the 4096-byte page grouping is a disk-IO optimization
 //! deferred with the buffer pool. There is no internal section CRC — when embedded in an
-//! `.lldb` file the framing layer's `SectionEntry.crc32` covers these bytes.
+//! `.vss` file the framing layer's `SectionEntry.crc32` covers these bytes.
 
 use std::cmp::Ordering;
 use std::collections::{BinaryHeap, HashSet, VecDeque};

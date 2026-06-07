@@ -14,7 +14,7 @@ impl TempPath {
     pub fn new(tag: &str) -> Self {
         let n = COUNTER.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
-        let path = std::env::temp_dir().join(format!("ll_{tag}_{pid}_{n}.lldb"));
+        let path = std::env::temp_dir().join(format!("ll_{tag}_{pid}_{n}.vss"));
         TempPath(path)
     }
 }

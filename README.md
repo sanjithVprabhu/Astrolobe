@@ -15,7 +15,8 @@ engine. See [`TechSpec/`](TechSpec/) for the canonical design:
 
 Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
 
-- **`crates/ll-format`** — the on-disk file format.
+- **`crates/ll-format`** — the on-disk file format: **VSS** (Versioned Storage
+  Substrate), extension `.vss`.
   - ✅ Step 1: file spine (preamble + TranslationTable section + footer + trailer +
     CRC32C; round-trip & corruption-tested).
   - ✅ Step 2: scalar column chunks (plain encoding, null validity bitmaps, multi-page

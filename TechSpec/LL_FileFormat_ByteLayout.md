@@ -1,6 +1,7 @@
-# LL File Format — Byte-Level Layout (v0, format_version = 1)
+# VSS File Format — Byte-Level Layout (v0, format_version = 1)
 
-Implementation-grade spec for the immutable LL data file (`.lldb`). One file = one
+VSS — *Versioned Storage Substrate* — is LL's on-disk file format (extension `.vss`).
+Implementation-grade spec for the immutable VSS data file (`.vss`). One file = one
 row group (memtable flush output); immutable after rename. Covers all four modalities:
 scalar/vector/text/edge columns + embedded HNSW, text (FST + PFOR-Delta), and edge
 (forward/reverse CSR) indexes.
@@ -64,7 +65,7 @@ Identification/sanity only; the footer is authoritative.
 
 | off | size | field                | notes |
 |----:|-----:|----------------------|-------|
-| 0   | 4    | `magic`              | `0x4C4C4442` ("LLDB") |
+| 0   | 4    | `magic`              | on-disk bytes `VSS1` (`u32` 0x31535356) |
 | 4   | 2    | `format_version`     | `1` |
 | 6   | 2    | `preamble_flags`     | bit0 = little-endian (always 1 in v1) |
 | 8   | 16   | `file_uuid`          | random 128-bit |
@@ -168,7 +169,7 @@ a disk-IO optimization deferred with the buffer pool. Per-dimension 8-bit quant 
 (`min[dim]`, `scale[dim]`) are stored in a quant block right after the section header
 (the spec's per-page single scale was for the column chunk; HNSW uses per-dimension for
 better recall). No internal section CRC — the framing layer's `SectionEntry.crc32` covers
-the section once embedded in an `.lldb` file.
+the section once embedded in a `.vss` file.
 
 Section header:
 | size | field |
@@ -345,7 +346,7 @@ Notes:
 |------:|-----:|-------|
 | 1 | 4 | `footer_crc32` — CRC32C over the footer FlatBuffers bytes |
 | 2 | 8 | `footer_len` — length in bytes of the footer FlatBuffers blob |
-| 3 | 4 | `end_magic` — `0x4C4C4442` |
+| 3 | 4 | `end_magic` — on-disk bytes `VSS1` (`u32` 0x31535356) |
 
 Reader: read final 16 B → check `end_magic` → `footer_len` → footer blob at
 `[end-16-footer_len, end-16)` → verify `footer_crc32`. (Spec said `u32` footer length;
