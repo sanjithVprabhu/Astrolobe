@@ -202,6 +202,34 @@ fn main() {
         "{{\n  \"system\": \"ll\",\n  \"dataset\": \"{n}x{dim}\",\n  \"k\": {K},\n  \"build_seconds\": {build_s:.2},\n  \"results\": [\n{}\n  ]\n}}\n",
         rows_json.join(",\n")
     );
+    // ---- concurrent-query throughput (cross-query parallelism) ----
+    // The same read-only sources are queried from many threads at once (Source: Sync).
+    let thr = 100i64; // ~10% selectivity
+    let workload: Vec<&Vec<f32>> = (0..2000).map(|i| &queries[i % queries.len()]).collect();
+    let run = |qs: &[&Vec<f32>]| {
+        for qv in qs {
+            let q = Query::new(K).with_vector(VEC, (*qv).clone()).filter(CAT, PredOp::Lt, Value::I64(thr));
+            std::hint::black_box(execute(sources, &q, SNAP));
+        }
+    };
+    let t = Instant::now();
+    run(&workload);
+    let qps1 = workload.len() as f64 / t.elapsed().as_secs_f64();
+
+    let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let t = Instant::now();
+    let chunk = workload.len().div_ceil(nthreads);
+    std::thread::scope(|s| {
+        for ck in workload.chunks(chunk) {
+            s.spawn(move || run(ck));
+        }
+    });
+    let qps_n = workload.len() as f64 / t.elapsed().as_secs_f64();
+    println!(
+        "\nconcurrent throughput (sel~0.1): 1 thread {qps1:.0} q/s  |  {nthreads} threads {qps_n:.0} q/s  ({:.1}x)",
+        qps_n / qps1
+    );
+
     let results_dir = dir.join("results");
     fs::create_dir_all(&results_dir).unwrap();
     let out = results_dir.join("ll.json");

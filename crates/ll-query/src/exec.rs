@@ -317,6 +317,9 @@ fn postfilter_vector(
 }
 
 /// Pre-filter: exact distance over the (already-filtered) matching rows. Recall is exact.
+/// Kept single-threaded: pre-filter is chosen at low selectivity (small match sets), so
+/// thread-spawn overhead would exceed the gain. Cross-query parallelism (a thread pool of
+/// concurrent queries — `Source: Sync` enables it) is the right axis for throughput.
 fn prefilter_vector(
     sources: &[&dyn Source],
     col: u32,
@@ -324,7 +327,7 @@ fn prefilter_vector(
     matching: &[u64],
     snapshot: u64,
 ) -> Vec<u64> {
-    let mut scored: Vec<(u64, f32)> = Vec::new();
+    let mut scored: Vec<(u64, f32)> = Vec::with_capacity(matching.len());
     for &id in matching {
         if let Some(v) = sources.iter().find_map(|s| s.vector(col, id, snapshot)) {
             if v.len() == query.len() {

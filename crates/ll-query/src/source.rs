@@ -21,8 +21,9 @@ use crate::util::{l2_sq, top_k};
 const BM25_K1: f32 = 1.2;
 const BM25_B: f32 = 0.75;
 
-/// A queryable source of rows, filtered to a snapshot LSN.
-pub trait Source {
+/// A queryable source of rows, filtered to a snapshot LSN. `Sync` so the executor can
+/// fan distance work across threads.
+pub trait Source: Sync {
     /// k nearest neighbors of `query` in vector column `col`, ascending by squared-L2.
     fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)>;
     /// BM25 top-k for `query` over text column `col`, descending by score.
