@@ -11,3 +11,4 @@ ll-format = { path = "../ll-format" }
 ll-index = { path = "../ll-index" }
 ll-text = { path = "../ll-text" } # tokenizer + TextView
 ll-graph = { path = "../ll-graph" }
+ll-catalog = { path = "../ll-catalog" }

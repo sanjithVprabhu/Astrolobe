@@ -46,6 +46,7 @@ dependencies = [
 name = "ll-query"
 version = "0.0.1"
 dependencies = [
+ "ll-catalog",
  "ll-engine",
  "ll-format",
  "ll-graph",

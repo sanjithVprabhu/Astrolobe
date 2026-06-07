@@ -78,6 +78,12 @@ impl Engine {
         &self.mem
     }
 
+    /// Replace the memtable with an empty one (e.g. after flushing it to a file). The WAL
+    /// and LSN sequence are unaffected; recovery still rebuilds from the log.
+    pub fn reset_memtable(&mut self) {
+        self.mem = Memtable::new();
+    }
+
     /// Recover an engine from an existing WAL: replay committed transactions into a fresh
     /// memtable and reopen the log for continued appends.
     pub fn recover<P: AsRef<Path>>(wal_path: P) -> io::Result<Self> {

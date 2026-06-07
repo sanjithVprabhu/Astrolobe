@@ -13,10 +13,19 @@ engine. See [`TechSpec/`](TechSpec/) for the canonical design:
 
 ## Status
 
-Pre-alpha. Building bottom-up per the v0 plan (D-004). All four data models —
-**relational, vector, full-text, and graph** — now store, index, embed in one `.vss`
-file, and query. Next up: the engine spine (WAL → memtable → catalog) and a unified
-query layer that plans across modalities.
+Pre-alpha, but the **integration thesis is demonstrated end-to-end**: relational, vector,
+full-text, and graph data live in one `.vss` file under one WAL and one MVCC model, and a
+single hybrid query is planned and executed across all four modalities and across recent
+(memtable) + persisted (segment) data, fused with RRF. The write loop (WAL → memtable →
+flush → recovery) and the read loop (catalog → multi-source `Source` fan-out → fusion) are
+both closed and tested.
+
+```
+write ─► WAL ─► memtable ─► flush(builds indexes) ─► .vss segment
+                   │                                      │
+query ─► catalog ─►├──────────── Source fan-out ─────────┤─► merge by row_id ─► RRF ─► top-k
+                  (memtable)                          (FileSource)
+```
 
 - **`crates/ll-format`** — the on-disk file format: **VSS** (Versioned Storage
   Substrate), extension `.vss`.
@@ -88,7 +97,14 @@ query layer that plans across modalities.
     querying the embedded HNSW/text/edge sections with `xmin`-column MVCC). Recent and
     persisted data are queryable through one interface, across all four modalities —
     **read-your-writes fully closed**. Engine flush now builds the index sections.
-  - Next: a cost-based planner + cross-source merge + RRF fusion = "one query plan".
+  - ✅ **Unified hybrid executor** — first-class operators (vector / text / graph /
+    scalar filter), fanned out to every `Source`, merged by global `row_id`, fused with
+    **Reciprocal Rank Fusion**. The `Database` facade ties catalog + engine + segments into
+    one `query()` over named tables. **"One query plan" — caveat 2 closed.**
+  - Next (refinements): cost-model-driven strategy selection at execution time (the
+    `ll-cost` selectivity estimator is built and validated; wiring it to live per-column
+    stats is the step), explicit transactions, and a DataFusion swap for SQL + the
+    relational tail.
 
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).
