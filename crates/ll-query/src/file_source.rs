@@ -102,7 +102,10 @@ impl Source for FileSource<'_> {
         let Ok(view) = HnswView::parse(bytes) else {
             return Vec::new();
         };
-        let ef = (k * 4).max(32);
+        // Generous candidate breadth: post-filter recall is bounded by the unfiltered ANN
+        // recall, which falls at higher dimensionality. ef = 8k (floor 128) keeps recall
+        // ≥ 0.94 at 128-d in the benchmark; raise the index's `m` for more at the cost of size.
+        let ef = (k * 8).max(128);
         let mut scored = Vec::new();
         for nb in view.search(query, ef) {
             let local = nb.local_offset;

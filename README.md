@@ -175,12 +175,21 @@ recall when the filter is selective.
 
 Performance: distance kernels are **SIMD-accelerated** (AVX2+FMA, scalar fallback),
 selectivity is estimated by **sampling** (not a full scan), and a **sorted scalar index**
-makes pre-filter O(log N + matches). On 50k×32 the full filtered path runs **~0.2–2.5ms
-single-core** with recall ≥ 0.998 across selectivities (low-selectivity queries are
-sub-0.2ms). Distance kernels (f32 + 8-bit) are SIMD; sources are `Sync` so concurrent queries scale
-across cores (~5× on 12 threads in `ll-bench`); the `Database` keeps flushed segments
-resident. Remaining: cross-query work still allocates per call (a pooled scan would lift
-sub-linear scaling), and HNSW build is single-threaded — neither affects recall.
+makes pre-filter O(log N + matches) on flushed `.vss` segments (the in-memory memtable still
+scans — it's small by construction). On `cargo run --release -p ll-bench`:
+
+| dataset | pre-filter (low sel) | post-filter (high sel) | recall |
+|---|---|---|---|
+| 50k×32  | ~0.2–2.2ms, recall **1.000** | ~2.4–3.7ms, recall **1.000** | 1.000 across all selectivities |
+| 50k×128 | ~0.4–2.7ms, recall **1.000** | ~3.1–4.8ms, recall **0.94–0.98** | exact pre-filter; ANN post-filter ≥ 0.94 |
+
+The exact pre-filter path is always recall 1.0; the post-filter (ANN) path's recall is bounded
+by the unfiltered HNSW recall, which falls with dimensionality — `m=16`/`ef=8k` holds it
+≥ 0.94 at 128-d, and raising the index's `m` trades size for more. Distance kernels (f32 +
+8-bit) are SIMD; sources are `Sync` so concurrent queries scale across cores (~5–6× on 12
+threads in `ll-bench`); the `Database` keeps flushed segments resident. Remaining: cross-query
+work still allocates per call (a pooled scan would lift sub-linear scaling), and HNSW build is
+single-threaded — neither affects recall.
 
 ### Head-to-head harness (`bench/`)
 
