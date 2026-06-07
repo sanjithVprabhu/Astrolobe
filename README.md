@@ -172,8 +172,15 @@ DB + `WHERE` does):
 The differentiator, quantified: **filtered vector search stays correct at every selectivity**
 because the cost model picks the right strategy, while the naive approach collapses to ~5%
 recall when the filter is selective. (v0 caveats: single-threaded, no SIMD; selectivity
-estimated by an exact scan — the `ll-cost` histogram removes that in production. Comparative
-benchmarks vs pgvector/Qdrant are the next benchmark milestone.)
+estimated by an exact scan — the `ll-cost` histogram removes that in production.)
+
+### Head-to-head harness (`bench/`)
+
+A shared-dataset, common-schema harness compares LL against other vector DBs on filtered
+search. LL's runner (`cargo run --release -p ll-bench`) generates the dataset and writes
+`results/ll.json`; `bench/pgvector_bench.py` and `bench/qdrant_bench.py` read the *same*
+dataset and emit the same schema; `bench/compare.py` prints them side by side. See
+[bench/BENCHMARKS.md](bench/BENCHMARKS.md) for methodology and run instructions.
 
 ## Build
 

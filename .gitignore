@@ -2,6 +2,13 @@
 **/*.rs.bk
 *.vss
 *.vss.tmp
+# benchmark dataset artifacts
+/benchdata
+**/*.fvecs
+**/*.ivecs
+**/attr.u32
+**/results/*.json
+__pycache__/
 
 # Private brainstorm transcript — never publish
 TechSpec/claudeAITelemetry

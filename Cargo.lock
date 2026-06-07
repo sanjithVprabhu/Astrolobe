@@ -3,6 +3,16 @@
 version = 4
 
 [[package]]
+name = "ll-bench"
+version = "0.0.1"
+dependencies = [
+ "ll-engine",
+ "ll-format",
+ "ll-index",
+ "ll-query",
+]
+
+[[package]]
 name = "ll-catalog"
 version = "0.0.1"
 
