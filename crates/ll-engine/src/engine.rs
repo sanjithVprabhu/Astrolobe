@@ -156,7 +156,11 @@ fn build_columns(rows: &[(u64, &Row)]) -> Vec<Column> {
     let cids: BTreeSet<u32> = rows.iter().flat_map(|(_, r)| r.keys().copied()).collect();
     let mut columns = Vec::with_capacity(cids.len());
     for cid in cids {
-        let kind = infer_kind(rows, cid).unwrap_or(ColKind::I64);
+        // Skip columns we can't type as a scalar/vector column (edge columns and
+        // all-null columns); edges are flushed as Edge sections in a later milestone.
+        let Some(kind) = infer_kind(rows, cid) else {
+            continue;
+        };
         let values = match kind {
             ColKind::Bool => ColumnValues::Bool(
                 rows.iter()

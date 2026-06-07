@@ -36,6 +36,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "ll-query"
+version = "0.0.1"
+dependencies = [
+ "ll-engine",
+ "ll-text",
+]
+
+[[package]]
 name = "ll-text"
 version = "0.0.1"
 dependencies = [

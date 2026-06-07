@@ -10,6 +10,8 @@ pub enum Value {
     F64(f64),
     Utf8(String),
     Vector(Vec<f32>),
+    /// Outgoing edges for an edge column: target global row ids.
+    Edges(Vec<u64>),
 }
 
 impl Value {
@@ -22,6 +24,7 @@ impl Value {
             Value::F64(_) => 8,
             Value::Utf8(s) => s.len() + 8,
             Value::Vector(v) => v.len() * 4 + 8,
+            Value::Edges(e) => e.len() * 8 + 8,
         }
     }
 }

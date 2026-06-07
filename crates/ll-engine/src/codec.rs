@@ -13,6 +13,7 @@ const T_I64: u8 = 2;
 const T_F64: u8 = 3;
 const T_UTF8: u8 = 4;
 const T_VEC: u8 = 5;
+const T_EDGES: u8 = 6;
 
 pub fn encode_put(row_id: u64, row: &Row) -> Vec<u8> {
     let mut b = Vec::new();
@@ -54,6 +55,13 @@ fn encode_value(b: &mut Vec<u8>, v: &Value) {
             b.extend_from_slice(&(v.len() as u32).to_le_bytes());
             for f in v {
                 b.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        Value::Edges(e) => {
+            b.push(T_EDGES);
+            b.extend_from_slice(&(e.len() as u32).to_le_bytes());
+            for t in e {
+                b.extend_from_slice(&t.to_le_bytes());
             }
         }
     }
@@ -109,6 +117,16 @@ fn decode_value(p: &[u8], pos: usize) -> Option<(Value, usize)> {
                 v.push(f32::from_le_bytes(p.get(o..o + 4)?.try_into().unwrap()));
             }
             (Value::Vector(v), start + dim * 4)
+        }
+        T_EDGES => {
+            let count = rd_u32(p, pos)? as usize;
+            let start = pos + 4;
+            let mut e = Vec::with_capacity(count);
+            for i in 0..count {
+                let o = start + i * 8;
+                e.push(u64::from_le_bytes(p.get(o..o + 8)?.try_into().unwrap()));
+            }
+            (Value::Edges(e), start + count * 8)
         }
         _ => return None,
     })

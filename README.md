@@ -74,6 +74,14 @@ query layer that plans across modalities.
     survives a crash → persists on flush (all tested).
   - Next: catalog/schema, then the unified query layer across modalities.
 
+- **`crates/ll-query`** — the query layer (in progress).
+  - ✅ The `Source` abstraction: per-modality search (vector / text-BM25 / graph) returning
+    `(global_row_id, score)` candidates at a snapshot LSN. The global row id is the join
+    key that unifies recent and persisted data. Implemented for the memtable, so
+    **un-flushed rows are queryable through every access pattern with correct MVCC** —
+    read-your-writes across modalities. (Files become `Source`s next; then a cost-based
+    planner + cross-source merge + RRF fusion = "one query plan".)
+
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).
   - ✅ Filtered-vector strategy **selector**: estimate selectivity → predict each

@@ -8,6 +8,7 @@ members = [
     "crates/ll-graph",
     "crates/ll-wal",
     "crates/ll-engine",
+    "crates/ll-query",
 ]
 
 [workspace.package]

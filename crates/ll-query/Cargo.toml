@@ -1,0 +1,10 @@
+[package]
+name = "ll-query"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "LL query layer: the Source abstraction unifying memtable and files across modalities."
+
+[dependencies]
+ll-engine = { path = "../ll-engine" }
+ll-text = { path = "../ll-text" } # reuse the tokenizer for consistent text matching
