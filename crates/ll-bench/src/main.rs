@@ -152,7 +152,7 @@ fn main() {
     let tt: Vec<u64> = (0..n as u64).collect();
     write_file_with(&vss, &meta, &columns, &tt, &extra, &WriteOptions::default()).unwrap();
     let file = read_file(&vss).unwrap();
-    let fs_src = FileSource::new(&file);
+    let fs_src = FileSource::new(std::sync::Arc::new(file));
     let sources: &[&dyn Source] = &[&fs_src];
 
     println!("\n{:>6} {:>8}  {:<10} {:>8} {:>9}", "sel", "matched", "strategy", "recall", "ms/query");

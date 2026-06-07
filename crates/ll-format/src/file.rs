@@ -145,6 +145,19 @@ pub fn write_file_with<P: AsRef<Path>>(
         }
     }
 
+    // Opaque extras may only be the embedded-index kinds. ColumnChunk and TranslationTable
+    // are written by the format itself; accepting them here would produce a file with
+    // duplicate/conflicting structural sections.
+    for sec in extra {
+        if matches!(sec.kind, SectionType::ColumnChunk | SectionType::TranslationTable) {
+            return Err(FormatError::Decode(format!(
+                "extra section uses reserved kind {:?}; only Hnsw/Text/Edge/OptimizerStats \
+                 may be passed as opaque extras",
+                sec.kind
+            )));
+        }
+    }
+
     let mut buf: Vec<u8> = Vec::new();
     let mut sections: Vec<SectionEntry> = Vec::new();
     let mut zone_maps = Vec::new();
@@ -385,5 +398,11 @@ fn write_atomic(path: &Path, data: &[u8]) -> Result<()> {
         f.sync_all()?;
     }
     fs::rename(&tmp, path)?;
+    // fsync the parent directory so the rename itself survives a crash.
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(d) = fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
     Ok(())
 }

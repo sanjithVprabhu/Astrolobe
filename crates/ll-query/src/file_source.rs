@@ -4,6 +4,7 @@
 //! to the planner.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use ll_engine::{Value, SYS_XMAX_COL, SYS_XMIN_COL};
 use ll_format::{ColumnValues, LlFile, SectionType};
@@ -15,9 +16,11 @@ use crate::exec::{PredOp, Predicate};
 use crate::source::Source;
 use crate::util::{l2_sq, top_k};
 
-/// A read-only `Source` view over one flushed `.vss` file.
-pub struct FileSource<'a> {
-    file: &'a LlFile,
+/// A read-only `Source` view over one flushed `.vss` file. Owns the file (via `Arc`) and its
+/// derived lookup structures, so a `Database` can build it once at load/flush time and keep it
+/// resident instead of rebuilding the maps on every query.
+pub struct FileSource {
+    file: Arc<LlFile>,
     global_to_local: HashMap<u64, u32>,
     /// `xmin` per local offset (creation LSN); 0 if the file has no MVCC column.
     xmin: Vec<u64>,
@@ -29,8 +32,8 @@ pub struct FileSource<'a> {
     scalar_idx: HashMap<u32, Vec<(i64, u32)>>,
 }
 
-impl<'a> FileSource<'a> {
-    pub fn new(file: &'a LlFile) -> Self {
+impl FileSource {
+    pub fn new(file: Arc<LlFile>) -> Self {
         let global_to_local = file
             .translation_table
             .iter()
@@ -115,7 +118,7 @@ impl<'a> FileSource<'a> {
     }
 }
 
-impl Source for FileSource<'_> {
+impl Source for FileSource {
     fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)> {
         let Some(bytes) = self.file.section(SectionType::Hnsw, col) else {
             return Vec::new();

@@ -110,7 +110,7 @@ fn main() {
     let path = std::env::temp_dir().join(format!("ll_qbench_{}.vss", std::process::id()));
     write_file_with(&path, &meta, &columns, &local_offsets.iter().map(|&x| x as u64).collect::<Vec<_>>(), &extra, &WriteOptions::default()).unwrap();
     let file = read_file(&path).unwrap();
-    let fs = FileSource::new(&file);
+    let fs = FileSource::new(std::sync::Arc::new(file));
     let sources: &[&dyn Source] = &[&fs];
 
     let queries: Vec<Vec<f32>> = (0..QUERIES).map(|_| (0..DIM).map(|_| rng.f()).collect()).collect();

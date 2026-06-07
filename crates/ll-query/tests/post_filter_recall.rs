@@ -70,7 +70,7 @@ fn post_filter_keeps_high_recall_at_moderate_selectivity() {
     let tt: Vec<u64> = (0..N as u64).collect();
     write_file_with(&path, &meta, &columns, &tt, &extra, &WriteOptions::default()).unwrap();
     let file = read_file(&path).unwrap();
-    let fs = FileSource::new(&file);
+    let fs = FileSource::new(std::sync::Arc::new(file));
     let sources: &[&dyn Source] = &[&fs];
 
     // selectivity ~0.30 (cat < 30) → the cost model chooses PostFilter; recall must stay high.

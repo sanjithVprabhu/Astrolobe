@@ -14,10 +14,11 @@
 
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use ll_catalog::{Catalog, ColumnKind};
 use ll_engine::{Engine, Row, Value};
-use ll_format::{read_file, LlFile};
+use ll_format::read_file;
 
 use crate::exec::{execute, explain_plan, PredOp, Query};
 use crate::file_source::FileSource;
@@ -97,6 +98,12 @@ fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
         f.sync_all()?;
     }
     std::fs::rename(&tmp, path)?;
+    // fsync the parent directory so the rename itself survives a crash.
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
     Ok(())
 }
 
@@ -140,9 +147,10 @@ pub struct Database {
     dir: PathBuf,
     catalog: Catalog,
     engine: Engine,
-    /// Flushed segments loaded once and kept resident (avoids re-reading per query).
-    loaded: Vec<LlFile>,
-    /// Segment file names, parallel to `loaded`, for the manifest.
+    /// Flushed segments as resident `FileSource`s, built once at load/flush time (avoids
+    /// re-reading the file and rebuilding its lookup maps on every query).
+    segments: Vec<FileSource>,
+    /// Segment file names, parallel to `segments`, for the manifest.
     seg_names: Vec<String>,
     next_row_id: u64,
     seg_seq: u64,
@@ -158,7 +166,7 @@ impl Database {
             dir,
             catalog: Catalog::new(),
             engine,
-            loaded: Vec::new(),
+            segments: Vec::new(),
             seg_names: Vec::new(),
             next_row_id: 1,
             seg_seq: 0,
@@ -181,20 +189,18 @@ impl Database {
         let catalog = Catalog::load(dir.join(CATALOG_NAME)).unwrap_or_else(|_| Catalog::new());
         let engine = Engine::recover_after(&wal_path, manifest.checkpoint_lsn)?;
 
-        let mut loaded = Vec::new();
-        for name in &manifest.segments {
-            loaded.push(read_file(dir.join(name)).map_err(io::Error::other)?);
-        }
-        let seg_names = manifest.segments.clone();
-
         // Derive next_row_id defensively from every id we know about, so a missing/stale
         // manifest can never hand out an id that already exists.
         let mut max_id = manifest.next_row_id.saturating_sub(1);
-        for f in &loaded {
+        let mut segments = Vec::new();
+        for name in &manifest.segments {
+            let f = read_file(dir.join(name)).map_err(io::Error::other)?;
             if let Some(m) = f.translation_table.iter().copied().max() {
                 max_id = max_id.max(m);
             }
+            segments.push(FileSource::new(Arc::new(f)));
         }
+        let seg_names = manifest.segments.clone();
         for (id, _) in engine.memtable().live_rows() {
             max_id = max_id.max(id);
         }
@@ -203,7 +209,7 @@ impl Database {
             dir,
             catalog,
             engine,
-            loaded,
+            segments,
             seg_names,
             next_row_id: max_id + 1,
             seg_seq: manifest.seg_seq,
@@ -261,7 +267,8 @@ impl Database {
             return Ok(());
         }
         self.seg_seq += 1;
-        self.loaded.push(read_file(&path).map_err(io::Error::other)?);
+        let f = read_file(&path).map_err(io::Error::other)?;
+        self.segments.push(FileSource::new(Arc::new(f)));
         self.seg_names.push(name);
 
         // Everything written so far is now durable in the segment.
@@ -307,26 +314,25 @@ impl Database {
         Ok(eq)
     }
 
+    /// All queryable sources: the memtable plus every resident segment.
+    fn sources(&self) -> Vec<&dyn Source> {
+        let mut sources: Vec<&dyn Source> = vec![self.engine.memtable()];
+        for fs in &self.segments {
+            sources.push(fs);
+        }
+        sources
+    }
+
     /// Run a hybrid query over `table`, fusing recent (memtable) and persisted (segments)
     /// data across all modalities. Returns top-k `(row_id, score)`.
     pub fn query(&self, table: &str, q: &HybridQuery) -> io::Result<Vec<(u64, f32)>> {
         let plan = self.plan(table, q)?;
-        let file_sources: Vec<FileSource> = self.loaded.iter().map(FileSource::new).collect();
-        let mut sources: Vec<&dyn Source> = vec![self.engine.memtable()];
-        for fs in &file_sources {
-            sources.push(fs);
-        }
-        Ok(execute(&sources, &plan, SNAPSHOT_LATEST))
+        Ok(execute(&self.sources(), &plan, SNAPSHOT_LATEST))
     }
 
     /// A human-readable plan description, including the cost-model-chosen vector strategy.
     pub fn explain(&self, table: &str, q: &HybridQuery) -> io::Result<String> {
         let plan = self.plan(table, q)?;
-        let file_sources: Vec<FileSource> = self.loaded.iter().map(FileSource::new).collect();
-        let mut sources: Vec<&dyn Source> = vec![self.engine.memtable()];
-        for fs in &file_sources {
-            sources.push(fs);
-        }
-        Ok(explain_plan(&sources, &plan, SNAPSHOT_LATEST))
+        Ok(explain_plan(&self.sources(), &plan, SNAPSHOT_LATEST))
     }
 }

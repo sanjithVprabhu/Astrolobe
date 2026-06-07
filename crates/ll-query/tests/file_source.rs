@@ -54,7 +54,7 @@ fn query_a_flushed_file_across_all_modalities() {
     let _ = l1;
 
     let file = read_file(&vss.0).unwrap();
-    let src = FileSource::new(&file);
+    let src = FileSource::new(std::sync::Arc::new(file));
     let snap = u64::MAX - 1; // latest snapshot (u64::MAX is the reserved xmax = ∞ sentinel)
 
     // Vector: nearest to (4.5,0) is row 3 (5,0) then row 4 (3,0).

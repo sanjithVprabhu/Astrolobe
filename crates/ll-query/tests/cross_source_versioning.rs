@@ -31,7 +31,7 @@ fn deleted_after_flush_does_not_resurface_from_segment() {
     engine.delete(42).unwrap();
 
     let file = read_file(&seg).unwrap();
-    let fs = FileSource::new(&file);
+    let fs = FileSource::new(std::sync::Arc::new(file));
     let sources: Vec<&dyn Source> = vec![engine.memtable(), &fs];
 
     // Nearest to (0,0) is row 42 — but it's deleted, so it must not appear.
@@ -68,7 +68,7 @@ fn updated_after_flush_uses_the_new_version_not_the_stale_segment_copy() {
     engine.insert(42, r1b).unwrap();
 
     let file = read_file(&seg).unwrap();
-    let fs = FileSource::new(&file);
+    let fs = FileSource::new(std::sync::Arc::new(file));
     let sources: Vec<&dyn Source> = vec![engine.memtable(), &fs];
 
     // Nearest to (0,0): row 42 is now at (100,0), so row 7 (at 10,0) must win — the stale
@@ -102,8 +102,8 @@ fn delete_survives_a_second_flush() {
 
     let f0 = read_file(&seg0).unwrap();
     let f1 = read_file(&seg1).unwrap();
-    let fs0 = FileSource::new(&f0);
-    let fs1 = FileSource::new(&f1);
+    let fs0 = FileSource::new(std::sync::Arc::new(f0));
+    let fs1 = FileSource::new(std::sync::Arc::new(f1));
     let sources: Vec<&dyn Source> = vec![engine.memtable(), &fs0, &fs1];
 
     let res = execute(&sources, &Query::new(2).with_vector(VEC, vec![0.0, 0.0]), SNAP);
