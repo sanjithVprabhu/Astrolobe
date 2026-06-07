@@ -162,6 +162,14 @@ during the rare upper-layer descent. A build-time-only reverse map
 (`local_offset -> hnsw_node_id`) is used while constructing the graph; it is not needed
 at read time.
 
+**v0 implementation note (ll-index `page.rs`):** slots are packed flat (slot `i` at
+`pages_off + i*slot_size`), which preserves O(1) lookup; the 4096-byte page *grouping* is
+a disk-IO optimization deferred with the buffer pool. Per-dimension 8-bit quant params
+(`min[dim]`, `scale[dim]`) are stored in a quant block right after the section header
+(the spec's per-page single scale was for the column chunk; HNSW uses per-dimension for
+better recall). No internal section CRC — the framing layer's `SectionEntry.crc32` covers
+the section once embedded in an `.lldb` file.
+
 Section header:
 | size | field |
 |-----:|-------|

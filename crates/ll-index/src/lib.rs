@@ -6,9 +6,11 @@
 //! the index *algorithms* and (later) the parsing of index section bytes.
 
 mod hnsw;
+mod page;
 mod quant;
 mod rng;
 
 pub use hnsw::{distance, Hnsw, HnswParams, Metric};
+pub use page::{serialize_hnsw, HnswView, IndexError, Neighbor};
 pub use quant::ScalarQuantizer;
 pub use rng::SplitMix64;

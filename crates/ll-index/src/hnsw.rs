@@ -144,6 +144,33 @@ impl Hnsw {
         self.dim
     }
 
+    // ---- accessors for serialization (ll-index page layout) ----
+    pub fn m(&self) -> usize {
+        self.m
+    }
+    pub fn m0(&self) -> usize {
+        self.m0
+    }
+    pub fn max_level(&self) -> usize {
+        self.max_level
+    }
+    pub fn entry(&self) -> Option<u32> {
+        self.entry
+    }
+    pub fn node_level(&self, id: u32) -> usize {
+        self.levels[id as usize]
+    }
+    pub fn neighbors(&self, id: u32, layer: usize) -> &[u32] {
+        &self.links[id as usize][layer]
+    }
+    /// The 8-bit code for a node (requires [`Hnsw::quantize`]).
+    pub fn code(&self, id: u32) -> &[u8] {
+        &self.quantized[id as usize]
+    }
+    pub fn quantizer(&self) -> Option<&ScalarQuantizer> {
+        self.quantizer.as_ref()
+    }
+
     fn random_level(&mut self) -> usize {
         let u = 1.0 - self.rng.next_f64(); // (0, 1]
         let level = (-u.ln() * self.level_mult).floor() as usize;
