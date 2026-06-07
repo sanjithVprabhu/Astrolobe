@@ -272,6 +272,12 @@ fn post_fetch(k: usize, sel: f64, total: usize) -> usize {
 fn matching_rows(sources: &[&dyn Source], filters: &[Predicate], snapshot: u64) -> Vec<u64> {
     let mut set: BTreeSet<u64> = BTreeSet::new();
     for s in sources {
+        // Fast path: a scalar index answers the predicates directly.
+        if let Some(rows) = s.rows_for_predicates(filters, snapshot) {
+            set.extend(rows);
+            continue;
+        }
+        // Fallback: scan this source's rows.
         for id in s.all_rows(snapshot) {
             if filters.iter().all(|p| {
                 s.scalar(id, p.col, snapshot)

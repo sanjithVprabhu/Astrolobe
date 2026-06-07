@@ -3,7 +3,7 @@
 //! system column. Returns global row ids, so a file and the memtable are interchangeable
 //! to the planner.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use ll_engine::{Value, SYS_XMIN_COL};
 use ll_format::{ColumnValues, LlFile, SectionType};
@@ -11,6 +11,7 @@ use ll_graph::EdgeView;
 use ll_index::HnswView;
 use ll_text::TextView;
 
+use crate::exec::{PredOp, Predicate};
 use crate::source::Source;
 use crate::util::{l2_sq, top_k};
 
@@ -20,6 +21,9 @@ pub struct FileSource<'a> {
     global_to_local: HashMap<u64, u32>,
     /// `xmin` per local offset (creation LSN); 0 if the file has no MVCC column.
     xmin: Vec<u64>,
+    /// Per I64 column: `(value, local_offset)` sorted by value — a scalar index for fast
+    /// predicate evaluation (built once; the file is immutable).
+    scalar_idx: HashMap<u32, Vec<(i64, u32)>>,
 }
 
 impl<'a> FileSource<'a> {
@@ -40,10 +44,29 @@ impl<'a> FileSource<'a> {
             Some(ColumnValues::I64(v)) => v.iter().map(|x| x.map(|i| i as u64).unwrap_or(0)).collect(),
             _ => vec![0u64; n],
         };
+
+        // Build a sorted scalar index per (non-system) I64 column.
+        let mut scalar_idx = HashMap::new();
+        for c in &file.columns {
+            if c.column_id == SYS_XMIN_COL {
+                continue;
+            }
+            if let ColumnValues::I64(v) = &c.values {
+                let mut pairs: Vec<(i64, u32)> = v
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(i, x)| x.map(|val| (val, i as u32)))
+                    .collect();
+                pairs.sort_unstable_by_key(|&(val, _)| val);
+                scalar_idx.insert(c.column_id, pairs);
+            }
+        }
+
         FileSource {
             file,
             global_to_local,
             xmin,
+            scalar_idx,
         }
     }
 
@@ -155,6 +178,37 @@ impl Source for FileSource<'_> {
         cell_to_value(self.column(col)?, local as usize)
     }
 
+    fn rows_for_predicates(&self, preds: &[Predicate], snapshot: u64) -> Option<Vec<u64>> {
+        if preds.is_empty() {
+            return None;
+        }
+        let mut acc: Option<HashSet<u32>> = None;
+        for p in preds {
+            let idx = self.scalar_idx.get(&p.col)?; // not indexed → fall back to scan
+            let target = match &p.value {
+                Value::I64(v) => *v,
+                _ => return None, // non-integer predicate → fall back
+            };
+            let locals = range_locals(idx, p.op, target)?; // unsupported op → fall back
+            let set: HashSet<u32> = locals.into_iter().collect();
+            acc = Some(match acc {
+                None => set,
+                Some(prev) => prev.intersection(&set).copied().collect(),
+            });
+            if acc.as_ref().unwrap().is_empty() {
+                return Some(Vec::new());
+            }
+        }
+        let mut out: Vec<u64> = acc
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|&l| self.visible(l, snapshot))
+            .map(|l| self.global(l))
+            .collect();
+        out.sort_unstable();
+        Some(out)
+    }
+
     fn all_rows(&self, snapshot: u64) -> Vec<u64> {
         (0..self.file.translation_table.len() as u32)
             .filter(|&local| self.visible(local, snapshot))
@@ -169,6 +223,22 @@ impl Source for FileSource<'_> {
         }
         self.vector_at(col, local).map(|v| v.to_vec())
     }
+}
+
+/// Local offsets whose value satisfies `op target`, via binary search over the
+/// value-sorted index. Returns `None` for `Ne` (not a contiguous range — caller scans).
+fn range_locals(idx: &[(i64, u32)], op: PredOp, target: i64) -> Option<Vec<u32>> {
+    let lt = idx.partition_point(|&(v, _)| v < target); // first index with v >= target
+    let le = idx.partition_point(|&(v, _)| v <= target); // first index with v > target
+    let slice = match op {
+        PredOp::Lt => &idx[..lt],
+        PredOp::Le => &idx[..le],
+        PredOp::Gt => &idx[le..],
+        PredOp::Ge => &idx[lt..],
+        PredOp::Eq => &idx[lt..le],
+        PredOp::Ne => return None,
+    };
+    Some(slice.iter().map(|&(_, local)| local).collect())
 }
 
 /// Convert one cell of an `ll-format` column to an `ll-engine` value.

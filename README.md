@@ -173,11 +173,12 @@ The differentiator, quantified: **filtered vector search stays correct at every 
 because the cost model picks the right strategy, while the naive approach collapses to ~5%
 recall when the filter is selective.
 
-Performance: distance kernels are **SIMD-accelerated** (AVX2+FMA, scalar fallback), and
-selectivity is estimated by **sampling** rather than a full scan — together ~1.8× faster
-index build and ~2× faster high-selectivity queries (queries run sub-2ms here, single
-core). Remaining latency work: pre-filter still scans the scalar column O(N) (a scalar
-index removes that), plus multi-threading and quantized-distance SIMD — none affect recall.
+Performance: distance kernels are **SIMD-accelerated** (AVX2+FMA, scalar fallback),
+selectivity is estimated by **sampling** (not a full scan), and a **sorted scalar index**
+makes pre-filter O(log N + matches). On 50k×32 the full filtered path runs **~0.2–2.5ms
+single-core** with recall ≥ 0.998 across selectivities (low-selectivity queries are
+sub-0.2ms). Remaining latency work: multi-threading and quantized-distance (u8) SIMD —
+neither affects recall.
 
 ### Head-to-head harness (`bench/`)
 

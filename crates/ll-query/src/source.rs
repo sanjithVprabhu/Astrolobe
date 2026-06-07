@@ -37,6 +37,17 @@ pub trait Source {
     fn all_rows(&self, snapshot: u64) -> Vec<u64>;
     /// A row's full-precision vector for a column (for exact pre-filter distance).
     fn vector(&self, col: u32, row_id: u64, snapshot: u64) -> Option<Vec<f32>>;
+
+    /// Rows satisfying all `preds` via a scalar index, in O(log N + matches), if every
+    /// predicate is on an indexed column with a supported op; otherwise `None` (the caller
+    /// falls back to a scan). Default: no index.
+    fn rows_for_predicates(
+        &self,
+        _preds: &[crate::exec::Predicate],
+        _snapshot: u64,
+    ) -> Option<Vec<u64>> {
+        None
+    }
 }
 
 impl Source for Memtable {
