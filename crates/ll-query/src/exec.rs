@@ -114,7 +114,7 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
     if let Some((col, query)) = &q.vector {
         // Cost-model decides pre/post-filter when there are scalar predicates.
         let (strategy, matching, sel, total) =
-            choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
+            choose_vector_strategy(sources, *col, &q.filters, q.k, fetch, snapshot);
         let ranked = match strategy {
             Strategy::PostFilter => {
                 // Over-fetch ~k/selectivity so enough matches survive the filter (a fixed
@@ -217,6 +217,7 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
 #[allow(clippy::type_complexity)]
 fn choose_vector_strategy(
     sources: &[&dyn Source],
+    col: u32,
     filters: &[Predicate],
     k: usize,
     fetch: usize,
@@ -229,6 +230,13 @@ fn choose_vector_strategy(
     // affect which strategy is chosen, never recall (pre-filter is exact, post over-fetches).
     let (sel, total) = estimate_selectivity(sources, filters, snapshot);
     let base = (fetch as f64) * (total.max(2) as f64).log2();
+    // Post-filter recall is capped by the weakest ANN index serving this column (exact
+    // sources contribute no cap). If that cap can't meet the target, the model picks the
+    // exact pre-filter instead — so recall holds even as ANN degrades with dimensionality.
+    let base_ann_recall = sources
+        .iter()
+        .filter_map(|s| s.base_ann_recall(col))
+        .fold(1.0f64, f64::min);
     let strat = choose(
         sel,
         &VecCostParams {
@@ -236,6 +244,7 @@ fn choose_vector_strategy(
             k,
             ef: fetch,
             hnsw_base_evals: base,
+            base_ann_recall,
         },
         0.9,
     );
@@ -372,10 +381,13 @@ fn prefilter_vector(
 /// A plan description including the cost-model-chosen vector strategy (for EXPLAIN).
 pub fn explain_plan(sources: &[&dyn Source], q: &Query, snapshot: u64) -> String {
     let mut s = q.explain(sources.len());
-    if q.vector.is_some() && !q.filters.is_empty() {
-        let fetch = q.k.max(1) * 4;
-        let (strat, _, _, _) = choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
-        s.push_str(&format!(" [vector strategy: {strat:?}]"));
+    if let Some((col, _)) = &q.vector {
+        if !q.filters.is_empty() {
+            let fetch = q.k.max(1) * 4;
+            let (strat, _, _, _) =
+                choose_vector_strategy(sources, *col, &q.filters, q.k, fetch, snapshot);
+            s.push_str(&format!(" [vector strategy: {strat:?}]"));
+        }
     }
     s
 }

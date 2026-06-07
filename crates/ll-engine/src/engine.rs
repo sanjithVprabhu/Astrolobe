@@ -23,6 +23,13 @@ use crate::value::Value;
 
 /// Reserved system column id holding each row's `xmin` (creation LSN) in a flushed file.
 pub const SYS_XMIN_COL: u32 = u32::MAX;
+
+/// Parameters for the flush-time ANN recall probe (k / ef / sample count). `ef` matches the
+/// breadth a filtered post-filter query uses (it over-fetches ~k*8 candidates, each searched
+/// at ef = 8×), so the measured recall reflects what those queries actually achieve.
+const RECALL_PROBE_K: usize = 10;
+const RECALL_PROBE_EF: usize = 640;
+const RECALL_SAMPLE: usize = 64;
 /// Reserved system column id holding each row's `xmax` (deletion LSN, or `u64::MAX` if
 /// live). A flushed tombstone has `xmax == xmin`, so it is visible-but-deleted at any
 /// snapshot past its creation, suppressing the row's stale copy in older segments.
@@ -220,7 +227,11 @@ fn build_index_sections(entries: &[(u64, Option<&Row>)]) -> Vec<RawSection> {
                     }
                 }
                 idx.quantize();
+                // Measure the index's unfiltered recall@k (at the query-path ef floor) so the
+                // cost model knows how much post-filter recall to expect for this column.
+                let recall = idx.measure_recall(RECALL_PROBE_K, RECALL_PROBE_EF, RECALL_SAMPLE);
                 extra.push(section(SectionType::Hnsw, cid, serialize_hnsw(&idx, cid, &local_offsets)));
+                extra.push(section(SectionType::OptimizerStats, cid, recall.to_le_bytes().to_vec()));
             }
             Some(Value::Utf8(_)) => {
                 let docs: Vec<Option<&str>> = entries

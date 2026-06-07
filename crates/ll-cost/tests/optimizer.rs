@@ -65,7 +65,8 @@ fn cost_model_picks_the_empirically_optimal_strategy() {
         let total: usize = queries.iter().map(|q| view.search_counted(q, EF).1).sum();
         total as f64 / queries.len() as f64
     };
-    let params = VecCostParams { n: N, k: K, ef: EF, hnsw_base_evals: base };
+    // At DIM=24 the unfiltered ANN recall is ~1.0, so the cap doesn't bind here.
+    let params = VecCostParams { n: N, k: K, ef: EF, hnsw_base_evals: base, base_ann_recall: 1.0 };
 
     // --- statistics: histogram of the filter column ---
     let hist = Histogram::build(&filt.iter().map(|&x| x as f64).collect::<Vec<_>>(), 64);

@@ -281,6 +281,43 @@ impl Hnsw {
             .collect()
     }
 
+    /// Estimate this index's unfiltered recall@`k` against brute force, sampling up to
+    /// `sample` of its own vectors as queries and searching via the quantized path (the same
+    /// path the on-disk view uses). 1.0 means the ANN returns the exact top-k. The cost model
+    /// uses this to know how much post-filter recall to expect — it falls with dimensionality,
+    /// so at high dim the planner can prefer exact pre-filter instead. Requires `quantize()`.
+    pub fn measure_recall(&self, k: usize, ef_search: usize, sample: usize) -> f64 {
+        let n = self.vectors.len();
+        if k == 0 || n <= k || self.quantizer.is_none() {
+            return 1.0;
+        }
+        let metric = self.metric;
+        let step = (n / sample.max(1)).max(1);
+        let (mut total, mut count) = (0.0f64, 0usize);
+        let mut i = 0;
+        while i < n {
+            let q = &self.vectors[i];
+            let mut d: Vec<(f32, u32)> = self
+                .vectors
+                .iter()
+                .enumerate()
+                .map(|(j, v)| (distance(metric, q, v), j as u32))
+                .collect();
+            d.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+            let truth: std::collections::HashSet<u32> = d.iter().take(k).map(|(_, j)| *j).collect();
+            let got = self.search_quantized(q, k, ef_search);
+            let hits = got.iter().filter(|(id, _)| truth.contains(id)).count();
+            total += hits as f64 / k as f64;
+            count += 1;
+            i += step;
+        }
+        if count == 0 {
+            1.0
+        } else {
+            total / count as f64
+        }
+    }
+
     /// Approximate `k` nearest neighbors using **8-bit quantized traversal** followed by
     /// **full-precision rerank** of the candidate set. Requires [`Hnsw::quantize`].
     ///

@@ -49,6 +49,14 @@ pub trait Source: Sync {
     /// newest-version-wins, so an updated/deleted row suppresses its stale copy elsewhere.
     fn version_at(&self, row_id: u64, snapshot: u64) -> Option<(u64, bool)>;
 
+    /// This source's measured unfiltered ANN recall@k for vector column `col`, if it serves
+    /// the column via an approximate index. `None` means exact (e.g. the memtable scans), so
+    /// the executor treats it as recall 1.0. The cost model uses the minimum across sources to
+    /// decide whether post-filter can meet the recall target or must fall back to pre-filter.
+    fn base_ann_recall(&self, _col: u32) -> Option<f64> {
+        None
+    }
+
     /// Rows satisfying all `preds` via a scalar index, in O(log N + matches), if every
     /// predicate is on an indexed column with a supported op; otherwise `None` (the caller
     /// falls back to a scan). Default: no index.

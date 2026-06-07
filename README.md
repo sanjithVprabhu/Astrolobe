@@ -173,23 +173,30 @@ The differentiator, quantified: **filtered vector search stays correct at every 
 because the cost model picks the right strategy, while the naive approach collapses to ~5%
 recall when the filter is selective.
 
-Performance: distance kernels are **SIMD-accelerated** (AVX2+FMA, scalar fallback),
-selectivity is estimated by **sampling** (not a full scan), and a **sorted scalar index**
-makes pre-filter O(log N + matches) on flushed `.vss` segments (the in-memory memtable still
-scans — it's small by construction). On `cargo run --release -p ll-bench`:
+**Recall-aware planning.** Post-filter (ANN) recall is bounded by the index's *unfiltered*
+recall, which falls with dimensionality — at high dim ANN simply can't return the true top-k.
+So at flush LL **measures** each vector index's unfiltered recall@k and stores it; the cost
+model then only chooses post-filter when that measured recall meets the target, and otherwise
+falls back to **exact pre-filter**. The result: recall never silently drops below the target —
+it's traded for latency (an exact scan of the matching rows) instead. On
+`cargo run --release -p ll-bench` (50k rows, k=10, target 0.9):
 
-| dataset | pre-filter (low sel) | post-filter (high sel) | recall |
+| dataset | measured ANN recall | strategy | query recall |
 |---|---|---|---|
-| 50k×32  | ~0.2–2.2ms, recall **1.000** | ~2.4–3.7ms, recall **1.000** | 1.000 across all selectivities |
-| 50k×128 | ~0.4–2.7ms, recall **1.000** | ~3.1–4.8ms, recall **0.94–0.98** | exact pre-filter; ANN post-filter ≥ 0.94 |
+| 50k×32  | ~1.00 | post-filter at high sel, pre-filter at low | **1.000** all selectivities |
+| 50k×128 | ~0.97 | post-filter at high sel (~3–5ms), pre-filter at low | **0.94–1.00** |
+| 50k×384 | ~0.89 | exact pre-filter everywhere (~0.4–37ms) | **1.000** all selectivities |
+| 50k×768 | ~0.63 | exact pre-filter everywhere | **1.000** all selectivities |
 
-The exact pre-filter path is always recall 1.0; the post-filter (ANN) path's recall is bounded
-by the unfiltered HNSW recall, which falls with dimensionality — `m=16`/`ef=8k` holds it
-≥ 0.94 at 128-d, and raising the index's `m` trades size for more. Distance kernels (f32 +
-8-bit) are SIMD; sources are `Sync` so concurrent queries scale across cores (~5–6× on 12
-threads in `ll-bench`); the `Database` keeps flushed segments resident. Remaining: cross-query
-work still allocates per call (a pooled scan would lift sub-linear scaling), and HNSW build is
-single-threaded — neither affects recall.
+Pre-filter is exact (recall 1.0) at every dimension; where ANN is strong enough (≤128-d here)
+the planner uses the faster post-filter at high selectivity, and where it isn't it stays exact.
+Raising the index's `m` lifts the ANN recall (and so the post-filter envelope) at the cost of
+index size. Other perf: distance kernels (f32 + 8-bit) are **SIMD** (AVX2+FMA, scalar
+fallback); selectivity is estimated by **sampling**; a **sorted scalar index** makes pre-filter
+O(log N + matches) on segments; sources are `Sync` so concurrent queries scale across cores
+(~4–6× on 12 threads); the `Database` keeps flushed segments resident as `FileSource`s.
+Remaining: per-query sampling still allocates, and HNSW build is single-threaded — neither
+affects recall.
 
 ### Head-to-head harness (`bench/`)
 

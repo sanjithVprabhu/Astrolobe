@@ -14,13 +14,16 @@ pub enum Strategy {
 }
 
 /// Inputs to the vector-search cost model. `hnsw_base_evals` is the measured cost of an
-/// unfiltered HNSW search at this `ef` (calibrated against the real index).
+/// unfiltered HNSW search at this `ef` (calibrated against the real index). `base_ann_recall`
+/// is the index's measured unfiltered recall@k (1.0 = exact, e.g. a brute-force memtable);
+/// it caps what post-filter can achieve and falls with dimensionality.
 #[derive(Debug, Clone, Copy)]
 pub struct VecCostParams {
     pub n: usize,
     pub k: usize,
     pub ef: usize,
     pub hnsw_base_evals: f64,
+    pub base_ann_recall: f64,
 }
 
 /// A predicted cost + recall for one strategy.
@@ -33,18 +36,24 @@ pub struct CostEstimate {
 
 /// Predict cost + recall for all three strategies at the given predicate `selectivity`.
 ///
-/// - **pre-filter**: exact; cost ∝ matching rows (`selectivity * n`).
-/// - **post-filter**: ~constant HNSW base cost (the survivor rerank is negligible), but
-///   recall ≈ `min(1, ef*selectivity/k)` — it collapses when few candidates pass.
-/// - **integrated**: recall ~1.0, but cost grows as selectivity falls (it must explore
-///   ~`base/selectivity` to fill the result set), capped at a full scan `n`. It never
-///   traverses less than the unfiltered base, so it never beats post-filter when both
-///   meet the recall bar.
+/// - **pre-filter**: exact; cost ∝ matching rows (`selectivity * n`). Recall 1.0 regardless
+///   of dimensionality — it computes true distances over the matching rows.
+/// - **post-filter**: ~constant HNSW base cost (the survivor rerank is negligible). Its
+///   recall score, `base_ann_recall * min(1, ef*selectivity/k)`, combines two caps: the
+///   index's unfiltered ANN recall (which falls with dimensionality), and a `min(1, …)`
+///   selectivity term. The latter is a *decision proxy* — at low selectivity post-filter must
+///   over-fetch heavily, making it both slower and a poor choice, so the score steers the
+///   planner to pre-filter there. When the ANN cap alone dips below the target, post-filter is
+///   excluded at every selectivity and the planner falls back to exact pre-filter.
+/// - **integrated**: cost grows as selectivity falls (it must explore ~`base/selectivity`),
+///   capped at a full scan `n`; recall also bounded by `base_ann_recall`. Modeled for
+///   analysis but never selected by [`choose`].
 pub fn estimate_all(selectivity: f64, p: &VecCostParams) -> [CostEstimate; 3] {
     let sel = selectivity.clamp(0.0, 1.0);
     let n = p.n as f64;
     let ef = p.ef as f64;
     let k = p.k.max(1) as f64;
+    let ann = p.base_ann_recall.clamp(0.0, 1.0);
 
     let pre = CostEstimate {
         strategy: Strategy::PreFilter,
@@ -54,12 +63,12 @@ pub fn estimate_all(selectivity: f64, p: &VecCostParams) -> [CostEstimate; 3] {
     let post = CostEstimate {
         strategy: Strategy::PostFilter,
         cost_evals: p.hnsw_base_evals,
-        expected_recall: (ef * sel / k).min(1.0),
+        expected_recall: ann * (ef * sel / k).min(1.0),
     };
     let integrated = CostEstimate {
         strategy: Strategy::Integrated,
         cost_evals: (p.hnsw_base_evals / sel.max(1e-9)).min(n),
-        expected_recall: 1.0,
+        expected_recall: ann,
     };
     [pre, post, integrated]
 }
@@ -91,6 +100,7 @@ mod tests {
             k: 10,
             ef: 64,
             hnsw_base_evals: 1400.0,
+            base_ann_recall: 1.0,
         }
     }
 

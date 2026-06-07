@@ -130,6 +130,8 @@ fn main() {
     hnsw.quantize();
     let offs: Vec<u32> = (0..n as u32).collect();
     let hnsw_bytes = serialize_hnsw(&hnsw, VEC, &offs);
+    // Measured unfiltered ANN recall@10 (at the query-path breadth) — feeds the cost model.
+    let ann_recall = hnsw.measure_recall(10, 640, 64);
     let build_s = t.elapsed().as_secs_f64();
 
     let columns = vec![
@@ -147,7 +149,10 @@ fn main() {
         mvcc: MvccSummary { min_xmin: 1, max_xmax: u64::MAX, tombstone_count: 0, live_count: n as u64 },
         writer_version: "ll-bench".into(),
     };
-    let extra = [RawSection { kind: SectionType::Hnsw, column_id: VEC, encoding: SectionEncoding::Plain, bytes: hnsw_bytes }];
+    let extra = [
+        RawSection { kind: SectionType::Hnsw, column_id: VEC, encoding: SectionEncoding::Plain, bytes: hnsw_bytes },
+        RawSection { kind: SectionType::OptimizerStats, column_id: VEC, encoding: SectionEncoding::Plain, bytes: ann_recall.to_le_bytes().to_vec() },
+    ];
     let vss = dir.join("ll.vss");
     let tt: Vec<u64> = (0..n as u64).collect();
     write_file_with(&vss, &meta, &columns, &tt, &extra, &WriteOptions::default()).unwrap();
@@ -155,6 +160,7 @@ fn main() {
     let fs_src = FileSource::new(std::sync::Arc::new(file));
     let sources: &[&dyn Source] = &[&fs_src];
 
+    println!("\nmeasured unfiltered ANN recall@10 = {ann_recall:.3} (cost model falls back to exact pre-filter when this can't meet the 0.9 target)");
     println!("\n{:>6} {:>8}  {:<10} {:>8} {:>9}", "sel", "matched", "strategy", "recall", "ms/query");
     println!("{}", "-".repeat(48));
 

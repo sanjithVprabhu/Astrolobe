@@ -261,6 +261,12 @@ impl Source for FileSource {
         let deleted = self.xmax.get(local as usize).copied().unwrap_or(u64::MAX) <= snapshot;
         Some((stamp, deleted))
     }
+
+    fn base_ann_recall(&self, col: u32) -> Option<f64> {
+        let bytes = self.file.section(SectionType::OptimizerStats, col)?;
+        let arr: [u8; 8] = bytes.get(0..8)?.try_into().ok()?;
+        Some(f64::from_le_bytes(arr))
+    }
 }
 
 /// Local offsets whose value satisfies `op target`, via binary search over the
