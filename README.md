@@ -148,8 +148,10 @@ Two observations:
 Beyond per-feature tests, the suite includes **deterministic model-based simulation**
 (`ll-engine/tests/sim.rs`): random sequences of insert/update/delete/crash-recover/flush
 are checked against a reference oracle across many seeds — the TigerBeetle/FoundationDB
-discipline. And **parser robustness fuzzing** (`ll-format/tests/fuzz.rs`): `read_file`
-survives thousands of random, mutated, and truncated inputs without panicking.
+discipline. And **parser robustness fuzzing**: the *entire read path* is panic-proof on malformed
+input — `read_file` (`ll-format`) and every index view (`HnswView`/`TextView`/`EdgeView`)
+survive thousands of random, mutated, and truncated byte inputs without panicking
+(checked reads, validated regions, bounded loops).
 
 ## Build
 

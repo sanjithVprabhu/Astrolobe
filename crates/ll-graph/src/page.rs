@@ -101,14 +101,18 @@ impl<'a> EdgeView<'a> {
         let num_targets = rd_u32(bytes, 12) as usize;
         let bloom_off = rd_u32(bytes, 36) as usize;
         let bloom_len = rd_u32(bytes, 40) as usize;
-        if bloom_off + bloom_len > bytes.len() || bloom_len < 8 {
+        let bloom_end = bloom_off
+            .checked_add(bloom_len)
+            .ok_or(EdgeError::Truncated("bloom off"))?;
+        if bloom_end > bytes.len() || bloom_len < 8 {
             return Err(EdgeError::Truncated("bloom"));
         }
         let num_bits = rd_u32(bytes, bloom_off);
         let num_hashes = rd_u32(bytes, bloom_off + 4);
-        let bloom = Bloom::from_parts(bytes[bloom_off + 8..bloom_off + bloom_len].to_vec(), num_bits, num_hashes);
+        let bloom_bits = bytes.get(bloom_off + 8..bloom_end).unwrap_or(&[]).to_vec();
+        let bloom = Bloom::from_parts(bloom_bits, num_bits, num_hashes);
 
-        Ok(EdgeView {
+        let view = EdgeView {
             bytes,
             num_nodes,
             num_targets,
@@ -118,7 +122,17 @@ impl<'a> EdgeView<'a> {
             rev_offsets_off: rd_u32(bytes, 28) as usize,
             rev_sources_off: rd_u32(bytes, 32) as usize,
             bloom,
-        })
+        };
+        let len = bytes.len();
+        if view.fwd_offsets_off > len
+            || view.fwd_targets_off > len
+            || view.rev_targets_off > len
+            || view.rev_offsets_off > len
+            || view.rev_sources_off > len
+        {
+            return Err(EdgeError::Truncated("regions"));
+        }
+        Ok(view)
     }
 
     pub fn num_nodes(&self) -> usize {
@@ -130,10 +144,12 @@ impl<'a> EdgeView<'a> {
         if s as usize >= self.num_nodes {
             return Vec::new();
         }
-        let a = rd_u32(self.bytes, self.fwd_offsets_off + s as usize * 4) as usize;
-        let b = rd_u32(self.bytes, self.fwd_offsets_off + (s as usize + 1) * 4) as usize;
-        (a..b)
-            .map(|i| rd_u64(self.bytes, self.fwd_targets_off + i * 8))
+        let a = rd_u32(self.bytes, self.fwd_offsets_off.saturating_add(s as usize * 4)) as usize;
+        let b = rd_u32(self.bytes, self.fwd_offsets_off.saturating_add((s as usize + 1) * 4)) as usize;
+        // Clamp to the most u64s the buffer could hold (corrupt offsets can't force huge loops).
+        let cap = self.bytes.len() / 8 + 1;
+        (a..b.min(cap).max(a))
+            .map(|i| rd_u64(self.bytes, self.fwd_targets_off.saturating_add(i * 8)))
             .collect()
     }
 
@@ -143,13 +159,14 @@ impl<'a> EdgeView<'a> {
         let (mut lo, mut hi) = (0usize, self.num_targets);
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let v = rd_u64(self.bytes, self.rev_targets_off + mid * 8);
+            let v = rd_u64(self.bytes, self.rev_targets_off.saturating_add(mid * 8));
             match v.cmp(&t) {
                 std::cmp::Ordering::Equal => {
-                    let a = rd_u32(self.bytes, self.rev_offsets_off + mid * 4) as usize;
-                    let b = rd_u32(self.bytes, self.rev_offsets_off + (mid + 1) * 4) as usize;
-                    return (a..b)
-                        .map(|i| rd_u32(self.bytes, self.rev_sources_off + i * 4))
+                    let a = rd_u32(self.bytes, self.rev_offsets_off.saturating_add(mid * 4)) as usize;
+                    let b = rd_u32(self.bytes, self.rev_offsets_off.saturating_add((mid + 1) * 4)) as usize;
+                    let cap = self.bytes.len() / 4 + 1;
+                    return (a..b.min(cap).max(a))
+                        .map(|i| rd_u32(self.bytes, self.rev_sources_off.saturating_add(i * 4)))
                         .collect();
                 }
                 std::cmp::Ordering::Less => lo = mid + 1,
@@ -194,9 +211,10 @@ impl<'a> EdgeView<'a> {
     }
 }
 
+// Bounds-checked: never panic; 0 on out-of-bounds.
 fn rd_u32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+    b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }
 fn rd_u64(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+    b.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }

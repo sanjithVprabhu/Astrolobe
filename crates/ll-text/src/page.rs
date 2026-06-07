@@ -121,7 +121,14 @@ impl<'a> TextView<'a> {
             term_data_off: rd_u32(bytes, 32) as usize,
             postings_off: rd_u32(bytes, 36) as usize,
         };
-        if view.postings_off > bytes.len() {
+        // All region offsets must be within bounds so data reads can't run wild.
+        let len = bytes.len();
+        if view.doclen_off > len
+            || view.term_off_off > len
+            || view.term_meta_off > len
+            || view.term_data_off > len
+            || view.postings_off > len
+        {
             return Err(TextError::Truncated("regions"));
         }
         Ok(view)
@@ -135,14 +142,16 @@ impl<'a> TextView<'a> {
     }
 
     pub fn doc_len(&self, doc: u32) -> u32 {
-        let off = self.doclen_off + doc as usize * 4;
+        let off = self.doclen_off.saturating_add((doc as usize).saturating_mul(4));
         rd_u32(self.bytes, off)
     }
 
     fn term_bytes(&self, i: usize) -> &[u8] {
-        let a = rd_u32(self.bytes, self.term_off_off + i * 4) as usize;
-        let b = rd_u32(self.bytes, self.term_off_off + (i + 1) * 4) as usize;
-        &self.bytes[self.term_data_off + a..self.term_data_off + b]
+        let a = rd_u32(self.bytes, self.term_off_off.saturating_add(i * 4)) as usize;
+        let b = rd_u32(self.bytes, self.term_off_off.saturating_add((i + 1) * 4)) as usize;
+        let start = self.term_data_off.saturating_add(a);
+        let end = self.term_data_off.saturating_add(b);
+        self.bytes.get(start..end).unwrap_or(&[])
     }
 
     /// Binary search for a term; returns its index in the sorted dictionary.
@@ -165,16 +174,18 @@ impl<'a> TextView<'a> {
         let Some(i) = self.term_index(term) else {
             return Vec::new();
         };
-        let meta = self.term_meta_off + i * 8;
+        let meta = self.term_meta_off.saturating_add(i * 8);
         let posting_off = rd_u32(self.bytes, meta) as usize;
-        let df = rd_u32(self.bytes, meta + 4) as usize;
-        let mut pos = self.postings_off + posting_off;
+        // A term can't appear in more documents than exist — cap to avoid huge allocations
+        // from a corrupt doc-frequency.
+        let df = (rd_u32(self.bytes, meta + 4) as usize).min(self.num_docs);
+        let mut pos = self.postings_off.saturating_add(posting_off);
         let mut out = Vec::with_capacity(df);
         let mut prev = 0u32;
         for _ in 0..df {
             let delta = read_uvarint(self.bytes, &mut pos).unwrap_or(0) as u32;
             let tf = read_uvarint(self.bytes, &mut pos).unwrap_or(0) as u32;
-            let doc = prev + delta;
+            let doc = prev.wrapping_add(delta);
             out.push((doc, tf));
             prev = doc;
         }
@@ -240,9 +251,10 @@ fn read_uvarint(b: &[u8], pos: &mut usize) -> Option<u64> {
     }
 }
 
+// Bounds-checked: never panic; 0 on out-of-bounds.
 fn rd_u32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+    b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }
 fn rd_u64(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+    b.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }

@@ -61,10 +61,14 @@ impl Bloom {
         (0..num_hashes).map(move |i| (h1.wrapping_add((i as u64).wrapping_mul(h2)) % nb) as u32)
     }
 
-    /// True if `item` may be present (definitely-not when false).
+    /// True if `item` may be present (definitely-not when false). A malformed filter
+    /// (zero bits) safely reports "not present" rather than dividing by zero.
     pub fn might_contain(&self, item: u64) -> bool {
+        if self.num_bits == 0 || self.num_hashes == 0 {
+            return false;
+        }
         Self::positions(item, self.num_bits, self.num_hashes)
-            .all(|pos| self.bits[(pos / 8) as usize] & (1 << (pos % 8)) != 0)
+            .all(|pos| (pos / 8) < self.bits.len() as u32 && self.bits[(pos / 8) as usize] & (1 << (pos % 8)) != 0)
     }
 }
 

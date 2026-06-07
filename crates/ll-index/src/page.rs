@@ -234,18 +234,32 @@ impl<'a> HnswView<'a> {
         let pages_off = rd_u64(bytes, 42) as usize;
         let upper_off = rd_u64(bytes, 50) as usize;
 
-        // Parse quant block: min[dim], scale[dim].
-        let qmin_off = quant_off;
-        let qscale_off = quant_off + dim * 4;
-        if bytes.len() < qscale_off + dim * 4 {
+        // Parse quant block: min[dim], scale[dim] (checked arithmetic — offsets are from
+        // untrusted bytes and could be enormous).
+        let quant_bytes = dim.checked_mul(8).ok_or(IndexError::Truncated("quant size"))?;
+        let quant_end = quant_off
+            .checked_add(quant_bytes)
+            .ok_or(IndexError::Truncated("quant off"))?;
+        if quant_end > bytes.len() {
             return Err(IndexError::Truncated("quant block"));
         }
+        let qmin_off = quant_off;
+        let qscale_off = quant_off + dim * 4;
         let min: Vec<f32> = (0..dim).map(|d| rd_f32(bytes, qmin_off + d * 4)).collect();
         let scale: Vec<f32> = (0..dim).map(|d| rd_f32(bytes, qscale_off + d * 4)).collect();
 
         let slot_size = slot_size(m0, dim);
-        if pages_off + num_nodes * slot_size > bytes.len() {
+        let slots_bytes = num_nodes
+            .checked_mul(slot_size)
+            .ok_or(IndexError::Truncated("slots size"))?;
+        let slots_end = pages_off
+            .checked_add(slots_bytes)
+            .ok_or(IndexError::Truncated("slots off"))?;
+        if slots_end > bytes.len() {
             return Err(IndexError::Truncated("slots"));
+        }
+        if upper_off > bytes.len() {
+            return Err(IndexError::Truncated("upper blob off"));
         }
         Ok(HnswView {
             bytes,
@@ -271,48 +285,55 @@ impl<'a> HnswView<'a> {
         self.dim
     }
 
-    fn slot(&self, id: u32) -> &[u8] {
-        let base = self.pages_off + id as usize * self.slot_size;
-        &self.bytes[base..base + self.slot_size]
+    fn slot(&self, id: u32) -> Option<&[u8]> {
+        let base = self
+            .pages_off
+            .checked_add((id as usize).checked_mul(self.slot_size)?)?;
+        let end = base.checked_add(self.slot_size)?;
+        self.bytes.get(base..end)
     }
 
-    fn local_offset(&self, id: u32) -> u32 {
-        rd_u32(self.slot(id), 0)
+    fn local_offset(&self, id: u32) -> Option<u32> {
+        self.slot(id).map(|s| rd_u32(s, 0))
     }
 
-    fn code(&self, id: u32) -> &[u8] {
-        let s = self.slot(id);
+    fn code(&self, id: u32) -> Option<&[u8]> {
+        let s = self.slot(id)?;
         let qoff = 8 + self.m0 * 4;
-        &s[qoff..qoff + self.dim]
+        s.get(qoff..qoff + self.dim)
     }
 
     fn neighbors(&self, id: u32, layer: usize, out: &mut Vec<u32>) {
         out.clear();
         if layer == 0 {
-            let s = self.slot(id);
-            let count = s[5] as usize;
+            let Some(s) = self.slot(id) else { return };
+            let count = (s.get(5).copied().unwrap_or(0) as usize).min(self.m0);
             for i in 0..count {
-                out.push(rd_u32(s, 8 + i * 4));
+                let Some(v) = g32(s, 8 + i * 4) else { break };
+                out.push(v);
             }
             return;
         }
         // upper blob: count u32, then index[(id u32, off u32)], then records.
-        let blob = &self.bytes[self.upper_off..];
-        if blob.len() < 4 {
-            return;
-        }
-        let count = rd_u32(blob, 0) as usize;
-        let index_base = 4;
-        let records_base = index_base + count * 8;
+        let Some(blob) = self.bytes.get(self.upper_off..) else { return };
+        let count = match g32(blob, 0) {
+            Some(c) => c as usize,
+            None => return,
+        };
+        let index_base = 4usize;
+        let records_base = match count.checked_mul(8).and_then(|x| index_base.checked_add(x)) {
+            Some(rb) if rb <= blob.len() => rb,
+            _ => return,
+        };
         // binary search for id in the sorted index
         let (mut lo, mut hi) = (0usize, count);
         let mut rec_off = None;
         while lo < hi {
             let mid = (lo + hi) / 2;
-            let entry_id = rd_u32(blob, index_base + mid * 8);
+            let Some(entry_id) = g32(blob, index_base + mid * 8) else { return };
             match entry_id.cmp(&id) {
                 Ordering::Equal => {
-                    rec_off = Some(rd_u32(blob, index_base + mid * 8 + 4) as usize);
+                    rec_off = g32(blob, index_base + mid * 8 + 4).map(|x| x as usize);
                     break;
                 }
                 Ordering::Less => lo = mid + 1,
@@ -320,20 +341,33 @@ impl<'a> HnswView<'a> {
             }
         }
         let Some(rec_off) = rec_off else { return };
-        let mut p = records_base + rec_off;
-        let level = blob[p] as usize;
+        let mut p = match records_base.checked_add(rec_off) {
+            Some(p) => p,
+            None => return,
+        };
+        let level = match blob.get(p) {
+            Some(&l) => l as usize,
+            None => return,
+        };
         p += 1;
         // skip layers below `layer`
         for l in 1..=level {
-            let cnt = blob[p] as usize;
+            let cnt = match blob.get(p) {
+                Some(&c) => c as usize,
+                None => return,
+            };
             p += 1;
             if l == layer {
                 for i in 0..cnt {
-                    out.push(rd_u32(blob, p + i * 4));
+                    let Some(v) = g32(blob, p + i * 4) else { return };
+                    out.push(v);
                 }
                 return;
             }
-            p += cnt * 4;
+            p = match p.checked_add(cnt.saturating_mul(4)) {
+                Some(p) => p,
+                None => return,
+            };
         }
     }
 
@@ -373,7 +407,10 @@ impl<'a> HnswView<'a> {
         let evals = std::cell::Cell::new(0usize);
         let node_dist = |id: u32| {
             evals.set(evals.get() + 1);
-            self.quant.l2_quantized(&qq, self.code(id))
+            match self.code(id) {
+                Some(c) if c.len() == qq.len() => self.quant.l2_quantized(&qq, c),
+                _ => f32::INFINITY,
+            }
         };
         let mut scratch = Vec::new();
 
@@ -388,10 +425,12 @@ impl<'a> HnswView<'a> {
         let w = self.beam_layer0_gated(&node_dist, &[ep], ef, &admit, &mut scratch);
         let out = w
             .into_iter()
-            .map(|c| Neighbor {
-                hnsw_node_id: c.id,
-                local_offset: self.local_offset(c.id),
-                quantized_dist: c.dist,
+            .filter_map(|c| {
+                self.local_offset(c.id).map(|lo| Neighbor {
+                    hnsw_node_id: c.id,
+                    local_offset: lo,
+                    quantized_dist: c.dist,
+                })
             })
             .collect();
         (out, evals.get())
@@ -419,7 +458,7 @@ impl<'a> HnswView<'a> {
             };
             visited.insert(e);
             frontier.push(std::cmp::Reverse(c));
-            if admit(self.local_offset(e)) {
+            if self.local_offset(e).map(&admit).unwrap_or(false) {
                 results.push(c);
                 if results.len() > ef {
                     results.pop();
@@ -448,7 +487,7 @@ impl<'a> HnswView<'a> {
                     if d < farthest || results.len() < ef {
                         frontier.push(std::cmp::Reverse(VCand { dist: d, id: nb }));
                     }
-                    if admit(self.local_offset(nb)) {
+                    if self.local_offset(nb).map(&admit).unwrap_or(false) {
                         let c = VCand { dist: d, id: nb };
                         results.push(c);
                         if results.len() > ef {
@@ -531,15 +570,19 @@ impl PartialOrd for VCand {
     }
 }
 
+// Bounds-checked little-endian reads: never panic; return 0 / None on out-of-bounds.
 fn rd_u16(b: &[u8], o: usize) -> u16 {
-    u16::from_le_bytes(b[o..o + 2].try_into().unwrap())
+    b.get(o..o + 2).map(|s| u16::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }
 fn rd_u32(b: &[u8], o: usize) -> u32 {
-    u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+    b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }
 fn rd_u64(b: &[u8], o: usize) -> u64 {
-    u64::from_le_bytes(b[o..o + 8].try_into().unwrap())
+    b.get(o..o + 8).map(|s| u64::from_le_bytes(s.try_into().unwrap())).unwrap_or(0)
 }
 fn rd_f32(b: &[u8], o: usize) -> f32 {
-    f32::from_le_bytes(b[o..o + 4].try_into().unwrap())
+    b.get(o..o + 4).map(|s| f32::from_le_bytes(s.try_into().unwrap())).unwrap_or(0.0)
+}
+fn g32(b: &[u8], o: usize) -> Option<u32> {
+    b.get(o..o + 4).map(|s| u32::from_le_bytes(s.try_into().unwrap()))
 }
