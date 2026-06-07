@@ -22,7 +22,7 @@ mod source;
 mod util;
 
 pub use database::{Database, HybridQuery};
-pub use exec::{execute, GraphConstraint, PredOp, Predicate, Query};
+pub use exec::{execute, explain_plan, GraphConstraint, PredOp, Predicate, Query};
 pub use file_source::FileSource;
 pub use source::Source;
 

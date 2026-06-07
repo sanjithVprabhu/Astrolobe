@@ -154,6 +154,21 @@ impl Source for FileSource<'_> {
         }
         cell_to_value(self.column(col)?, local as usize)
     }
+
+    fn all_rows(&self, snapshot: u64) -> Vec<u64> {
+        (0..self.file.translation_table.len() as u32)
+            .filter(|&local| self.visible(local, snapshot))
+            .map(|local| self.global(local))
+            .collect()
+    }
+
+    fn vector(&self, col: u32, row_id: u64, snapshot: u64) -> Option<Vec<f32>> {
+        let &local = self.global_to_local.get(&row_id)?;
+        if !self.visible(local, snapshot) {
+            return None;
+        }
+        self.vector_at(col, local).map(|v| v.to_vec())
+    }
 }
 
 /// Convert one cell of an `ll-format` column to an `ll-engine` value.

@@ -9,9 +9,11 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeSet, HashMap, HashSet};
 
+use ll_cost::{choose, Strategy, VecCostParams};
 use ll_engine::Value;
 
 use crate::source::Source;
+use crate::util::l2_sq;
 
 /// Scalar comparison operators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,19 +112,14 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
     let mut ranked_lists: Vec<Vec<u64>> = Vec::new();
 
     if let Some((col, query)) = &q.vector {
-        let mut best: HashMap<u64, f32> = HashMap::new();
-        for s in sources {
-            for (id, dist) in s.vector_search(*col, query, fetch, snapshot) {
-                best.entry(id).and_modify(|x| {
-                    if dist < *x {
-                        *x = dist;
-                    }
-                }).or_insert(dist);
-            }
-        }
-        let mut v: Vec<(u64, f32)> = best.into_iter().collect();
-        v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0))); // ascending distance
-        ranked_lists.push(v.into_iter().map(|(id, _)| id).collect());
+        // Cost-model decides pre/post-filter when there are scalar predicates.
+        let (strategy, matching) = choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
+        let ranked = match strategy {
+            Strategy::PostFilter => postfilter_vector(sources, *col, query, fetch, snapshot),
+            // PreFilter (and Integrated, conservatively) → exact distance over matching rows.
+            _ => prefilter_vector(sources, *col, query, matching.as_deref().unwrap_or(&[]), snapshot),
+        };
+        ranked_lists.push(ranked);
     }
 
     if let Some((col, query)) = &q.text {
@@ -183,6 +180,114 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     out.truncate(q.k);
     out
+}
+
+/// Choose the filtered-vector strategy via the cost model. With no scalar predicates,
+/// plain post-filter (ANN). Otherwise estimate selectivity (exact scan in v0; a stored
+/// histogram avoids the scan in production) and let `ll-cost` pick. Returns the strategy
+/// and, when pre-filtering, the matching row set (computed once, reused).
+fn choose_vector_strategy(
+    sources: &[&dyn Source],
+    filters: &[Predicate],
+    k: usize,
+    fetch: usize,
+    snapshot: u64,
+) -> (Strategy, Option<Vec<u64>>) {
+    if filters.is_empty() {
+        return (Strategy::PostFilter, None);
+    }
+    let matching = matching_rows(sources, filters, snapshot);
+    let total: usize = sources.iter().map(|s| s.all_rows(snapshot).len()).sum();
+    let sel = if total > 0 {
+        matching.len() as f64 / total as f64
+    } else {
+        1.0
+    };
+    let base = (fetch as f64) * (total.max(2) as f64).log2();
+    let strat = choose(
+        sel,
+        &VecCostParams {
+            n: total,
+            k,
+            ef: fetch,
+            hnsw_base_evals: base,
+        },
+        0.9,
+    );
+    (strat, Some(matching))
+}
+
+/// Rows satisfying all scalar predicates, across sources (sorted, unique).
+fn matching_rows(sources: &[&dyn Source], filters: &[Predicate], snapshot: u64) -> Vec<u64> {
+    let mut set: BTreeSet<u64> = BTreeSet::new();
+    for s in sources {
+        for id in s.all_rows(snapshot) {
+            if filters.iter().all(|p| {
+                s.scalar(id, p.col, snapshot)
+                    .map(|v| passes(&v, p.op, &p.value))
+                    .unwrap_or(false)
+            }) {
+                set.insert(id);
+            }
+        }
+    }
+    set.into_iter().collect()
+}
+
+/// Post-filter: ANN candidates from every source, merged by row_id (keep-min distance).
+fn postfilter_vector(
+    sources: &[&dyn Source],
+    col: u32,
+    query: &[f32],
+    fetch: usize,
+    snapshot: u64,
+) -> Vec<u64> {
+    let mut best: HashMap<u64, f32> = HashMap::new();
+    for s in sources {
+        for (id, dist) in s.vector_search(col, query, fetch, snapshot) {
+            best.entry(id)
+                .and_modify(|x| {
+                    if dist < *x {
+                        *x = dist;
+                    }
+                })
+                .or_insert(dist);
+        }
+    }
+    let mut v: Vec<(u64, f32)> = best.into_iter().collect();
+    v.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    v.into_iter().map(|(id, _)| id).collect()
+}
+
+/// Pre-filter: exact distance over the (already-filtered) matching rows. Recall is exact.
+fn prefilter_vector(
+    sources: &[&dyn Source],
+    col: u32,
+    query: &[f32],
+    matching: &[u64],
+    snapshot: u64,
+) -> Vec<u64> {
+    let mut scored: Vec<(u64, f32)> = Vec::new();
+    for &id in matching {
+        if let Some(v) = sources.iter().find_map(|s| s.vector(col, id, snapshot)) {
+            if v.len() == query.len() {
+                scored.push((id, l2_sq(query, &v)));
+            }
+        }
+    }
+    scored.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+    scored.into_iter().map(|(id, _)| id).collect()
+}
+
+/// A plan description including the cost-model-chosen vector strategy (for EXPLAIN).
+pub fn explain_plan(sources: &[&dyn Source], q: &Query, snapshot: u64) -> String {
+    let mut s = q.explain(sources.len());
+    if q.vector.is_some() && !q.filters.is_empty() {
+        let fetch = q.k.max(1) * 4;
+        let (strat, _) = choose_vector_strategy(sources, &q.filters, q.k, fetch, snapshot);
+        s.push_str(&format!(" [vector strategy: {strat:?}]"));
+    }
+    s
 }
 
 /// Multi-source forward reachability from the seeds.

@@ -12,7 +12,7 @@ use ll_catalog::{Catalog, CatalogError, ColumnKind};
 use ll_engine::{Engine, Row, Value};
 use ll_format::read_file;
 
-use crate::exec::{execute, PredOp, Query};
+use crate::exec::{execute, explain_plan, PredOp, Query};
 use crate::file_source::FileSource;
 use crate::source::Source;
 
@@ -170,9 +170,19 @@ impl Database {
         Ok(execute(&sources, &plan, SNAPSHOT_LATEST))
     }
 
-    /// A human-readable plan description (the operators that would run).
+    /// A human-readable plan description, including the cost-model-chosen vector strategy.
     pub fn explain(&self, table: &str, q: &HybridQuery) -> io::Result<String> {
         let plan = self.plan(table, q)?;
-        Ok(plan.explain(self.segments.len() + 1))
+        let files = self
+            .segments
+            .iter()
+            .map(|p| read_file(p).map_err(io::Error::other))
+            .collect::<io::Result<Vec<_>>>()?;
+        let file_sources: Vec<FileSource> = files.iter().map(FileSource::new).collect();
+        let mut sources: Vec<&dyn Source> = vec![self.engine.memtable()];
+        for fs in &file_sources {
+            sources.push(fs);
+        }
+        Ok(explain_plan(&sources, &plan, SNAPSHOT_LATEST))
     }
 }

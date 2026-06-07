@@ -101,10 +101,13 @@ query ─► catalog ─►├──────────── Source fan-ou
     scalar filter), fanned out to every `Source`, merged by global `row_id`, fused with
     **Reciprocal Rank Fusion**. The `Database` facade ties catalog + engine + segments into
     one `query()` over named tables. **"One query plan" — caveat 2 closed.**
-  - Next (refinements): cost-model-driven strategy selection at execution time (the
-    `ll-cost` selectivity estimator is built and validated; wiring it to live per-column
-    stats is the step), explicit transactions, and a DataFusion swap for SQL + the
-    relational tail.
+  - ✅ **Cost model wired into execution**: a vector query with a scalar filter now has
+    its strategy (pre-filter vs post-filter) chosen by `ll-cost` from the estimated
+    selectivity — so selective filtered queries get **exact recall** instead of the
+    post-filter collapse. `explain()` reports the chosen strategy. **"One cost model" —
+    the last conceptual piece of the thesis.**
+  - Next (refinements): histogram-based selectivity (avoid the scan), explicit
+    transactions, and a DataFusion swap for SQL + the relational tail.
 
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).

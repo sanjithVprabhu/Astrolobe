@@ -33,6 +33,10 @@ pub trait Source {
     fn in_neighbors(&self, col: u32, tgt: u64, snapshot: u64) -> Vec<u64>;
     /// A row's scalar value (for predicates and rerank).
     fn scalar(&self, row_id: u64, col: u32, snapshot: u64) -> Option<Value>;
+    /// Visible row ids in this source (for pre-filter and scan).
+    fn all_rows(&self, snapshot: u64) -> Vec<u64>;
+    /// A row's full-precision vector for a column (for exact pre-filter distance).
+    fn vector(&self, col: u32, row_id: u64, snapshot: u64) -> Option<Vec<f32>>;
 }
 
 impl Source for Memtable {
@@ -116,5 +120,16 @@ impl Source for Memtable {
 
     fn scalar(&self, row_id: u64, col: u32, snapshot: u64) -> Option<Value> {
         self.get(row_id, snapshot).and_then(|r| r.get(&col).cloned())
+    }
+
+    fn all_rows(&self, snapshot: u64) -> Vec<u64> {
+        self.scan(snapshot).into_iter().map(|(id, _)| id).collect()
+    }
+
+    fn vector(&self, col: u32, row_id: u64, snapshot: u64) -> Option<Vec<f32>> {
+        match self.get(row_id, snapshot)?.get(&col)? {
+            Value::Vector(v) => Some(v.clone()),
+            _ => None,
+        }
     }
 }
