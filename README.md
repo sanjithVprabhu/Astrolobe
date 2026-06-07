@@ -35,7 +35,16 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
   - ✅ **Filtered vector search** — the thesis validation. Three strategies
     (pre/post/integrated-filter) instrumented with a distance-evaluation cost proxy.
     Run `cargo run --release -p ll-index --example filtered_bench`.
-  - Next: wire HNSW sections into the `.lldb` file via `ll-format` (opaque sections).
+
+- **`crates/ll-cost`** — the cost model.
+  - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).
+  - ✅ Filtered-vector strategy **selector**: estimate selectivity → predict each
+    strategy's cost + recall → choose the cheapest meeting the recall bar. An
+    integration test (`tests/optimizer.rs`) confirms the model's choice **matches the
+    empirically optimal strategy** across the selectivity sweep on the real index, with
+    `hnsw_base_evals` calibrated from actual searches.
+  - Next: vector cardinality via per-file centroid distance distributions; the full
+    microsecond-calibrated operator cost model.
 
 ### Filtered-vector benchmark (the core result)
 

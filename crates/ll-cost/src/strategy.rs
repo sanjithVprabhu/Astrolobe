@@ -1,0 +1,115 @@
+//! Filtered-vector strategy selection from estimated selectivity.
+//!
+//! Cost is in *distance evaluations* — the same currency the benchmark measured, and a
+//! hardware-independent proxy for the spec's microsecond cost model. The selector predicts
+//! each strategy's cost and expected recall, then picks the cheapest strategy expected to
+//! meet the recall target. The crossover it produces matches the empirical benchmark.
+
+/// The filtered-vector-search strategies (mirrors `ll-index`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Strategy {
+    PreFilter,
+    PostFilter,
+    Integrated,
+}
+
+/// Inputs to the vector-search cost model. `hnsw_base_evals` is the measured cost of an
+/// unfiltered HNSW search at this `ef` (calibrated against the real index).
+#[derive(Debug, Clone, Copy)]
+pub struct VecCostParams {
+    pub n: usize,
+    pub k: usize,
+    pub ef: usize,
+    pub hnsw_base_evals: f64,
+}
+
+/// A predicted cost + recall for one strategy.
+#[derive(Debug, Clone, Copy)]
+pub struct CostEstimate {
+    pub strategy: Strategy,
+    pub cost_evals: f64,
+    pub expected_recall: f64,
+}
+
+/// Predict cost + recall for all three strategies at the given predicate `selectivity`.
+///
+/// - **pre-filter**: exact; cost ∝ matching rows (`selectivity * n`).
+/// - **post-filter**: ~constant HNSW base cost (the survivor rerank is negligible), but
+///   recall ≈ `min(1, ef*selectivity/k)` — it collapses when few candidates pass.
+/// - **integrated**: recall ~1.0, but cost grows as selectivity falls (it must explore
+///   ~`base/selectivity` to fill the result set), capped at a full scan `n`. It never
+///   traverses less than the unfiltered base, so it never beats post-filter when both
+///   meet the recall bar.
+pub fn estimate_all(selectivity: f64, p: &VecCostParams) -> [CostEstimate; 3] {
+    let sel = selectivity.clamp(0.0, 1.0);
+    let n = p.n as f64;
+    let ef = p.ef as f64;
+    let k = p.k.max(1) as f64;
+
+    let pre = CostEstimate {
+        strategy: Strategy::PreFilter,
+        cost_evals: sel * n,
+        expected_recall: 1.0,
+    };
+    let post = CostEstimate {
+        strategy: Strategy::PostFilter,
+        cost_evals: p.hnsw_base_evals,
+        expected_recall: (ef * sel / k).min(1.0),
+    };
+    let integrated = CostEstimate {
+        strategy: Strategy::Integrated,
+        cost_evals: (p.hnsw_base_evals / sel.max(1e-9)).min(n),
+        expected_recall: 1.0,
+    };
+    [pre, post, integrated]
+}
+
+/// Choose the cheapest strategy expected to meet `recall_target`. Pre-filter is always a
+/// safe fallback (exact), so a choice always exists.
+pub fn choose(selectivity: f64, p: &VecCostParams, recall_target: f64) -> Strategy {
+    estimate_all(selectivity, p)
+        .into_iter()
+        .filter(|e| e.expected_recall >= recall_target)
+        .min_by(|a, b| a.cost_evals.total_cmp(&b.cost_evals))
+        .map(|e| e.strategy)
+        .unwrap_or(Strategy::PreFilter)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn params() -> VecCostParams {
+        VecCostParams {
+            n: 5000,
+            k: 10,
+            ef: 64,
+            hnsw_base_evals: 1400.0,
+        }
+    }
+
+    #[test]
+    fn low_selectivity_picks_prefilter() {
+        let p = params();
+        for sel in [0.002, 0.01, 0.05, 0.1, 0.2] {
+            assert_eq!(choose(sel, &p, 0.9), Strategy::PreFilter, "sel {sel}");
+        }
+    }
+
+    #[test]
+    fn high_selectivity_picks_postfilter() {
+        let p = params();
+        for sel in [0.4, 0.5, 0.75, 1.0] {
+            assert_eq!(choose(sel, &p, 0.9), Strategy::PostFilter, "sel {sel}");
+        }
+    }
+
+    #[test]
+    fn crossover_near_base_over_n() {
+        // Pre-filter wins while selectivity*n < hnsw cost (~base/n); post-filter wins
+        // above. With base=1400, n=5000 the crossover is ~0.28.
+        let p = params();
+        assert_eq!(choose(0.25, &p, 0.9), Strategy::PreFilter);
+        assert_eq!(choose(0.32, &p, 0.9), Strategy::PostFilter);
+    }
+}
