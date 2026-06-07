@@ -16,3 +16,6 @@ version = "0.0.1"
 [[package]]
 name = "ll-index"
 version = "0.0.1"
+dependencies = [
+ "ll-format",
+]

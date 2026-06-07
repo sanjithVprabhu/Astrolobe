@@ -33,6 +33,10 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
   - ✅ On-disk HNSW section (byte-layout §3.1) with BFS reordering: serialize the graph
     to bytes and search over them via `HnswView` — recall@10 = 1.0 preserved across the
     graph → bytes → graph round-trip.
+  - ✅ **HNSW embedded in the `.vss` file**: `ll-format` frames opaque index sections, so
+    one file holds the vector column, scalar columns, and the HNSW index. An end-to-end
+    test writes a `.vss` file, reopens it, and runs filtered vector search entirely from
+    the reopened file (recall ≥ 0.95).
   - ✅ **Filtered vector search** — the thesis validation. Three strategies
     (pre/post/integrated-filter) instrumented with a distance-evaluation cost proxy.
     Run `cargo run --release -p ll-index --example filtered_bench`.

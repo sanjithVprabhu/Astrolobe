@@ -99,7 +99,7 @@ fn multipage_roundtrip_and_zone_map_count() {
     let values = ColumnValues::I64((0..20).map(|i| Some(i as i64 * 2)).collect());
     let columns = vec![col(9, false, values.clone())];
 
-    write_file_with(&tmp.0, &meta, &columns, &ids(n), &WriteOptions { rows_per_page: 7 })
+    write_file_with(&tmp.0, &meta, &columns, &ids(n), &[], &WriteOptions { rows_per_page: 7 })
         .expect("write");
     let file = read_file(&tmp.0).expect("read");
 

@@ -83,7 +83,7 @@ fn multipage_vectors_have_per_page_centroids() {
     let data: Vec<Option<Vec<f32>>> = (0..6).map(|i| Some(vec![i as f32, 0.0])).collect();
     let columns = vec![vcol(3, 2, data.clone())];
 
-    write_file_with(&tmp.0, &meta, &columns, &ids(n), &WriteOptions { rows_per_page: 2 })
+    write_file_with(&tmp.0, &meta, &columns, &ids(n), &[], &WriteOptions { rows_per_page: 2 })
         .expect("write");
     let file = read_file(&tmp.0).expect("read");
 

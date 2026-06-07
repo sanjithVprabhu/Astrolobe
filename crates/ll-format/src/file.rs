@@ -48,35 +48,68 @@ pub struct FileMeta {
     pub writer_version: String,
 }
 
-/// A fully-read LL file.
+/// An opaque (non-column) section's bytes — e.g. an HNSW / text / edge index produced by
+/// another crate. `ll-format` only frames and CRC-verifies these; it does not interpret
+/// them.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RawSection {
+    pub kind: SectionType,
+    pub column_id: u32,
+    pub encoding: SectionEncoding,
+    pub bytes: Vec<u8>,
+}
+
+/// A fully-read VSS file.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LlFile {
     pub preamble: Preamble,
     pub footer: Footer,
     /// Column chunks in section order.
     pub columns: Vec<Column>,
+    /// Opaque index/aux sections (HNSW, text, edge, optimizer stats), CRC-verified.
+    pub raw_sections: Vec<RawSection>,
     /// `translation_table[local_offset] == global_row_id`.
     pub translation_table: Vec<u64>,
 }
 
-/// Write a complete file at `path` with default [`WriteOptions`].
+impl LlFile {
+    /// Bytes of the first section matching `(kind, column_id)`, if present.
+    pub fn section(&self, kind: SectionType, column_id: u32) -> Option<&[u8]> {
+        self.raw_sections
+            .iter()
+            .find(|s| s.kind == kind && s.column_id == column_id)
+            .map(|s| s.bytes.as_slice())
+    }
+}
+
+/// Write a complete file at `path` with default [`WriteOptions`] and no extra sections.
 pub fn write_file<P: AsRef<Path>>(
     path: P,
     meta: &FileMeta,
     columns: &[Column],
     translation_table: &[u64],
 ) -> Result<()> {
-    write_file_with(path, meta, columns, translation_table, &WriteOptions::default())
+    write_file_with(
+        path,
+        meta,
+        columns,
+        translation_table,
+        &[],
+        &WriteOptions::default(),
+    )
 }
 
 /// Write a complete file at `path` (atomically via temp-then-rename).
 ///
-/// Every column's value count and `translation_table.len()` must equal `meta.row_count`.
+/// `extra` carries opaque pre-serialized sections (e.g. an HNSW index from `ll-index`);
+/// they are framed and CRC'd alongside the column chunks. Every column's value count and
+/// `translation_table.len()` must equal `meta.row_count`.
 pub fn write_file_with<P: AsRef<Path>>(
     path: P,
     meta: &FileMeta,
     columns: &[Column],
     translation_table: &[u64],
+    extra: &[RawSection],
     opts: &WriteOptions,
 ) -> Result<()> {
     if translation_table.len() as u64 != meta.row_count {
@@ -143,6 +176,21 @@ pub fn write_file_with<P: AsRef<Path>>(
             crc32: crc,
         });
         zone_maps.extend(encoded.zone_maps);
+    }
+
+    // [2] Opaque index/aux sections (HNSW/text/edge/optimizer-stats) supplied by callers.
+    for sec in extra {
+        let offset = buf.len() as u64;
+        let crc = crc32c(&sec.bytes);
+        buf.extend_from_slice(&sec.bytes);
+        sections.push(SectionEntry {
+            kind: sec.kind,
+            encoding: sec.encoding,
+            column_id: sec.column_id,
+            offset,
+            length: sec.bytes.len() as u64,
+            crc32: crc,
+        });
     }
 
     // [4] TranslationTable section (Plain u64 encoding in v0).
@@ -242,9 +290,27 @@ pub fn read_file<P: AsRef<Path>>(path: P) -> Result<LlFile> {
 
     // [1] Column-chunk sections (in directory order), each CRC-verified then decoded.
     let mut columns = Vec::new();
-    for entry in footer.sections.iter().filter(|s| s.kind == SectionType::ColumnChunk) {
-        let body = section_body(&bytes, entry, "ColumnChunk")?;
-        columns.push(decode_column_chunk(body)?);
+    let mut raw_sections = Vec::new();
+    for entry in &footer.sections {
+        match entry.kind {
+            SectionType::ColumnChunk => {
+                let body = section_body(&bytes, entry, "ColumnChunk")?;
+                columns.push(decode_column_chunk(body)?);
+            }
+            SectionType::Hnsw
+            | SectionType::Text
+            | SectionType::Edge
+            | SectionType::OptimizerStats => {
+                let body = section_body(&bytes, entry, "section")?;
+                raw_sections.push(RawSection {
+                    kind: entry.kind,
+                    column_id: entry.column_id,
+                    encoding: entry.encoding,
+                    bytes: body.to_vec(),
+                });
+            }
+            SectionType::TranslationTable => {}
+        }
     }
 
     // [4] TranslationTable section.
@@ -257,6 +323,7 @@ pub fn read_file<P: AsRef<Path>>(path: P) -> Result<LlFile> {
         preamble,
         footer,
         columns,
+        raw_sections,
         translation_table: tt,
     })
 }
