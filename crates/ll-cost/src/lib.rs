@@ -9,6 +9,8 @@
 
 mod histogram;
 mod strategy;
+mod vector_stats;
 
 pub use histogram::Histogram;
 pub use strategy::{choose, estimate_all, CostEstimate, Strategy, VecCostParams};
+pub use vector_stats::VectorStats;

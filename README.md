@@ -48,8 +48,14 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
     integration test (`tests/optimizer.rs`) confirms the model's choice **matches the
     empirically optimal strategy** across the selectivity sweep on the real index, with
     `hnsw_base_evals` calibrated from actual searches.
-  - Next: vector cardinality via per-file centroid distance distributions; the full
-    microsecond-calibrated operator cost model.
+  - ✅ **Vector cardinality** via per-file centroid distance distributions (`VectorStats`)
+    — the spec's novel estimator (§Part X): estimate the fraction of vectors within
+    distance T of a query. Sampled data-point centroids (query-like; cluster *means*
+    regress to the center in high-d and over-estimate), each with a distance histogram;
+    nearest centroid answers the query. Accurate at high selectivity (MAE ≈ 0.02) and
+    discriminative across the range. Run
+    `cargo run --release -p ll-cost --example vector_cardinality`.
+  - Next: the full microsecond-calibrated operator cost model; wiring stats into planning.
 
 ### Filtered-vector benchmark (the core result)
 
