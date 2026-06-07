@@ -82,6 +82,9 @@ impl Wal {
 pub struct Replay {
     pub base_lsn: u64,
     pub records: Vec<Record>,
+    /// Byte length of the valid prefix (end of the last good record). Bytes beyond this
+    /// are a torn/corrupt tail and should be truncated before appending.
+    pub valid_len: u64,
 }
 
 /// Replay a WAL file: validate the header, then return every complete CRC-valid record up
@@ -111,5 +114,30 @@ pub fn replay<P: AsRef<Path>>(path: P) -> io::Result<Replay> {
         records.push(rec);
         pos = next;
     }
-    Ok(Replay { base_lsn, records })
+    Ok(Replay {
+        base_lsn,
+        records,
+        valid_len: pos as u64,
+    })
+}
+
+impl Wal {
+    /// Reopen an existing WAL for appending after recovery: replay it, truncate any
+    /// torn/corrupt tail to the valid prefix, and continue at `last_lsn + 1`.
+    pub fn open_append<P: AsRef<Path>>(path: P) -> io::Result<(Self, Replay)> {
+        let r = replay(&path)?;
+        // Truncate any trailing garbage so new records append cleanly after valid data.
+        {
+            let f = OpenOptions::new().write(true).open(&path)?;
+            f.set_len(r.valid_len)?;
+            f.sync_all()?;
+        }
+        let file = OpenOptions::new().append(true).read(true).open(&path)?;
+        let next_lsn = r
+            .records
+            .last()
+            .map(|rec| rec.lsn + 1)
+            .unwrap_or(r.base_lsn);
+        Ok((Wal { file, next_lsn }, r))
+    }
 }

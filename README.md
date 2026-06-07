@@ -64,7 +64,15 @@ query layer that plans across modalities.
     crash-safe replay that stops at the first torn/corrupt record (the crash point).
     Tested against torn-tail and mid-record corruption. (Group commit, file rotation, and
     checkpoint truncation are later additions.)
-  - Next: the memtable (in-memory write absorber) that consumes WAL records.
+  - ✅ `open_append`: reopen after recovery, truncating any torn tail.
+
+- **`crates/ll-engine`** — the engine spine (memtable + write loop).
+  - ✅ MVCC **memtable** (versioned row store, snapshot-LSN visibility, tombstones).
+  - ✅ **Engine** tying WAL ↔ memtable: durable auto-commit writes, crash **recovery**
+    (replay committed transactions, reopen the log), and **flush** to a `.vss` file. The
+    write loop is closed end-to-end: write → durable in WAL → queryable in memtable →
+    survives a crash → persists on flush (all tested).
+  - Next: catalog/schema, then the unified query layer across modalities.
 
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).

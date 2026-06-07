@@ -87,6 +87,34 @@ fn replay_stops_at_first_crc_mismatch() {
 }
 
 #[test]
+fn open_append_truncates_torn_tail_and_continues() {
+    use std::io::Write;
+    let p = TempPath::new();
+    {
+        let mut w = Wal::create(&p.0, 0).unwrap();
+        w.append(1, RecordType::InsertRow, b"a").unwrap();
+        w.append(1, RecordType::InsertRow, b"b").unwrap();
+        w.sync().unwrap();
+    }
+    // Append a torn trailing record (crash mid-write).
+    {
+        let mut f = std::fs::OpenOptions::new().append(true).open(&p.0).unwrap();
+        f.write_all(&[0xFF, 0x00, 0x00, 0x00, 0x01]).unwrap();
+    }
+    // Reopen: the torn tail is truncated, appends continue cleanly.
+    {
+        let (mut w, r) = Wal::open_append(&p.0).unwrap();
+        assert_eq!(r.records.len(), 2);
+        assert_eq!(w.next_lsn(), 2);
+        w.append(1, RecordType::InsertRow, b"c").unwrap();
+        w.sync().unwrap();
+    }
+    let r = replay(&p.0).unwrap();
+    assert_eq!(r.records.len(), 3, "garbage gone, new record appended");
+    assert_eq!(r.records[2].payload, b"c");
+}
+
+#[test]
 fn empty_wal_replays_to_nothing() {
     let p = TempPath::new();
     Wal::create(&p.0, 5).unwrap();
