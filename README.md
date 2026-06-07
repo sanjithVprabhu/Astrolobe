@@ -177,8 +177,10 @@ Performance: distance kernels are **SIMD-accelerated** (AVX2+FMA, scalar fallbac
 selectivity is estimated by **sampling** (not a full scan), and a **sorted scalar index**
 makes pre-filter O(log N + matches). On 50k×32 the full filtered path runs **~0.2–2.5ms
 single-core** with recall ≥ 0.998 across selectivities (low-selectivity queries are
-sub-0.2ms). Remaining latency work: multi-threading and quantized-distance (u8) SIMD —
-neither affects recall.
+sub-0.2ms). Distance kernels (f32 + 8-bit) are SIMD; sources are `Sync` so concurrent queries scale
+across cores (~5× on 12 threads in `ll-bench`); the `Database` keeps flushed segments
+resident. Remaining: cross-query work still allocates per call (a pooled scan would lift
+sub-linear scaling), and HNSW build is single-threaded — neither affects recall.
 
 ### Head-to-head harness (`bench/`)
 

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use ll_catalog::{Catalog, CatalogError, ColumnKind};
 use ll_engine::{Engine, Row, Value};
-use ll_format::read_file;
+use ll_format::{read_file, LlFile};
 
 use crate::exec::{execute, explain_plan, PredOp, Query};
 use crate::file_source::FileSource;
@@ -61,7 +61,8 @@ pub struct Database {
     dir: PathBuf,
     catalog: Catalog,
     engine: Engine,
-    segments: Vec<PathBuf>,
+    /// Flushed segments loaded once and kept resident (avoids re-reading per query).
+    loaded: Vec<LlFile>,
     next_row_id: u64,
     seg_seq: u64,
 }
@@ -75,7 +76,7 @@ impl Database {
             dir,
             catalog: Catalog::new(),
             engine,
-            segments: Vec::new(),
+            loaded: Vec::new(),
             next_row_id: 1,
             seg_seq: 0,
         })
@@ -116,7 +117,7 @@ impl Database {
         self.seg_seq += 1;
         let n = self.engine.flush_to(&path)?;
         if n > 0 {
-            self.segments.push(path);
+            self.loaded.push(read_file(&path).map_err(io::Error::other)?);
         }
         self.engine.reset_memtable();
         Ok(())
@@ -155,14 +156,7 @@ impl Database {
     /// data across all modalities. Returns top-k `(row_id, score)`.
     pub fn query(&self, table: &str, q: &HybridQuery) -> io::Result<Vec<(u64, f32)>> {
         let plan = self.plan(table, q)?;
-
-        let files = self
-            .segments
-            .iter()
-            .map(|p| read_file(p).map_err(io::Error::other))
-            .collect::<io::Result<Vec<_>>>()?;
-        let file_sources: Vec<FileSource> = files.iter().map(FileSource::new).collect();
-
+        let file_sources: Vec<FileSource> = self.loaded.iter().map(FileSource::new).collect();
         let mut sources: Vec<&dyn Source> = vec![self.engine.memtable()];
         for fs in &file_sources {
             sources.push(fs);
@@ -173,12 +167,7 @@ impl Database {
     /// A human-readable plan description, including the cost-model-chosen vector strategy.
     pub fn explain(&self, table: &str, q: &HybridQuery) -> io::Result<String> {
         let plan = self.plan(table, q)?;
-        let files = self
-            .segments
-            .iter()
-            .map(|p| read_file(p).map_err(io::Error::other))
-            .collect::<io::Result<Vec<_>>>()?;
-        let file_sources: Vec<FileSource> = files.iter().map(FileSource::new).collect();
+        let file_sources: Vec<FileSource> = self.loaded.iter().map(FileSource::new).collect();
         let mut sources: Vec<&dyn Source> = vec![self.engine.memtable()];
         for fs in &file_sources {
             sources.push(fs);
