@@ -13,7 +13,10 @@ engine. See [`TechSpec/`](TechSpec/) for the canonical design:
 
 ## Status
 
-Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
+Pre-alpha. Building bottom-up per the v0 plan (D-004). All four data models —
+**relational, vector, full-text, and graph** — now store, index, embed in one `.vss`
+file, and query. Next up: the engine spine (WAL → memtable → catalog) and a unified
+query layer that plans across modalities.
 
 - **`crates/ll-format`** — the on-disk file format: **VSS** (Versioned Storage
   Substrate), extension `.vss`.
@@ -47,6 +50,13 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
     `TextView` that searches over the bytes; embeds in a `.vss` file. An end-to-end test
     writes a `.vss` with a text column + Text section, reopens it, and runs BM25 from the
     file. (FST term dictionary + PFOR-Delta/skip-list postings are later optimizations.)
+
+- **`crates/ll-graph`** — the graph (edge) index (fourth modality).
+  - ✅ Forward + reverse CSR adjacency over `(source_local, target_global)` edges, a bloom
+    filter over targets (cross-file reverse-traversal pruning), and depth-limited forward
+    traversal. On-disk `Edge` section + `EdgeView`; embeds in a `.vss` file. End-to-end
+    test runs forward/reverse traversal from a reopened file. (Edge properties and
+    per-edge MVCC are later additions.)
 
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).
