@@ -135,8 +135,13 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
 
     if let Some((col, query)) = &q.text {
         let mut best: HashMap<u64, f32> = HashMap::new();
-        for s in sources {
+        for (i, s) in sources.iter().enumerate() {
             for (id, score) in s.text_search(*col, query, fetch, snapshot) {
+                // Only count a hit from the source that holds the row's newest version, so a
+                // stale document in an older segment can't contribute after an update/delete.
+                if resolve(sources, id, snapshot) != Some((i, false)) {
+                    continue;
+                }
                 best.entry(id).and_modify(|x| {
                     if score > *x {
                         *x = score;
@@ -173,16 +178,26 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
         }
     }
 
-    // Filter (graph + scalar) and collect.
+    // Resolve each candidate to its newest version across sources, then filter (version +
+    // graph + scalar) and collect. A row whose newest visible version is a tombstone — or
+    // which is superseded by a newer version in another source — is dropped here, and its
+    // scalar filters are evaluated against the authoritative source only.
     let mut out: Vec<(u64, f32)> = Vec::new();
     for id in universe {
+        let Some((src, deleted)) = resolve(sources, id, snapshot) else {
+            continue;
+        };
+        if deleted {
+            continue;
+        }
         if let Some(r) = &reach {
             if !r.contains(&id) {
                 continue;
             }
         }
         if !q.filters.iter().all(|p| {
-            scalar_of(sources, id, p.col, snapshot)
+            sources[src]
+                .scalar(id, p.col, snapshot)
                 .map(|v| passes(&v, p.op, &p.value))
                 .unwrap_or(false)
         }) {
@@ -303,8 +318,13 @@ fn postfilter_vector(
     snapshot: u64,
 ) -> Vec<u64> {
     let mut best: HashMap<u64, f32> = HashMap::new();
-    for s in sources {
+    for (i, s) in sources.iter().enumerate() {
         for (id, dist) in s.vector_search(col, query, fetch, snapshot) {
+            // Keep a hit only from the source holding the row's newest version, so a stale
+            // vector in an older segment can't outrank the row's current version.
+            if resolve(sources, id, snapshot) != Some((i, false)) {
+                continue;
+            }
             best.entry(id)
                 .and_modify(|x| {
                     if dist < *x {
@@ -332,7 +352,14 @@ fn prefilter_vector(
 ) -> Vec<u64> {
     let mut scored: Vec<(u64, f32)> = Vec::with_capacity(matching.len());
     for &id in matching {
-        if let Some(v) = sources.iter().find_map(|s| s.vector(col, id, snapshot)) {
+        // Read the vector from the row's authoritative source; skip superseded/deleted rows.
+        let Some((src, deleted)) = resolve(sources, id, snapshot) else {
+            continue;
+        };
+        if deleted {
+            continue;
+        }
+        if let Some(v) = sources[src].vector(col, id, snapshot) {
             if v.len() == query.len() {
                 scored.push((id, l2_sq(query, &v)));
             }
@@ -380,8 +407,20 @@ fn reachable(sources: &[&dyn Source], g: &GraphConstraint, snapshot: u64) -> Has
     reached
 }
 
-fn scalar_of(sources: &[&dyn Source], row_id: u64, col: u32, snapshot: u64) -> Option<Value> {
-    sources.iter().find_map(|s| s.scalar(row_id, col, snapshot))
+/// Resolve `id` to the source holding its newest version visible at `snapshot`, plus whether
+/// that version is a tombstone. `None` if no source has a visible version. "Newest" = highest
+/// version stamp (creation LSN, globally monotonic) — the global newest-version-wins rule that
+/// makes an updated or deleted row suppress its stale copy in any older segment.
+fn resolve(sources: &[&dyn Source], id: u64, snapshot: u64) -> Option<(usize, bool)> {
+    let mut best: Option<(usize, u64, bool)> = None;
+    for (i, s) in sources.iter().enumerate() {
+        if let Some((stamp, deleted)) = s.version_at(id, snapshot) {
+            if best.is_none_or(|(_, bstamp, _)| stamp > bstamp) {
+                best = Some((i, stamp, deleted));
+            }
+        }
+    }
+    best.map(|(i, _, deleted)| (i, deleted))
 }
 
 fn passes(v: &Value, op: PredOp, target: &Value) -> bool {

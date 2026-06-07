@@ -55,7 +55,7 @@ fn query_a_flushed_file_across_all_modalities() {
 
     let file = read_file(&vss.0).unwrap();
     let src = FileSource::new(&file);
-    let snap = u64::MAX; // see everything
+    let snap = u64::MAX - 1; // latest snapshot (u64::MAX is the reserved xmax = ∞ sentinel)
 
     // Vector: nearest to (4.5,0) is row 3 (5,0) then row 4 (3,0).
     let v = src.vector_search(VEC, &[4.5, 0.0], 2, snap);

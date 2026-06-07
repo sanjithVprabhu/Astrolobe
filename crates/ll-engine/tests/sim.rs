@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use ll_engine::{Engine, Row, Value};
-use ll_format::read_file;
+use ll_engine::{Engine, Row, Value, SYS_XMAX_COL};
+use ll_format::{read_file, ColumnValues};
 
 /// Deterministic SplitMix64.
 struct Rng(u64);
@@ -117,16 +117,27 @@ fn run_seed(seed: u64) {
     assert_eq!(eng.memtable().live_count(), model.len(), "seed {seed}: live count");
     assert!(eng.get(next_id + 12345).is_none(), "seed {seed}: phantom row");
 
-    // Flush captures exactly the live rows.
+    // Flush persists every live row (and may also persist tombstones for deleted ids). The
+    // live (non-tombstone) rows in the segment must be exactly the oracle's rows.
     let vss = dir.0.join("final.vss");
     let n = eng.flush_to(&vss).unwrap();
-    assert_eq!(n, model.len(), "seed {seed}: flush count");
+    assert!(n >= model.len(), "seed {seed}: flush count {n} < live {}", model.len());
     let file = read_file(&vss).unwrap();
+    let xmax = file.columns.iter().find(|c| c.column_id == SYS_XMAX_COL);
+    let mut live_ids: Vec<u64> = match xmax.map(|c| &c.values) {
+        Some(ColumnValues::I64(v)) => file
+            .translation_table
+            .iter()
+            .zip(v)
+            .filter(|(_, x)| **x == Some(-1)) // xmax == u64::MAX (live)
+            .map(|(id, _)| *id)
+            .collect(),
+        _ => file.translation_table.clone(),
+    };
+    live_ids.sort();
     let mut keys: Vec<u64> = model.keys().copied().collect();
     keys.sort();
-    let mut tt = file.translation_table.clone();
-    tt.sort();
-    assert_eq!(tt, keys, "seed {seed}: flushed row ids");
+    assert_eq!(live_ids, keys, "seed {seed}: flushed live row ids");
 }
 
 #[test]

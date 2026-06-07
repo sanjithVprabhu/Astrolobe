@@ -23,6 +23,10 @@ use crate::value::Value;
 
 /// Reserved system column id holding each row's `xmin` (creation LSN) in a flushed file.
 pub const SYS_XMIN_COL: u32 = u32::MAX;
+/// Reserved system column id holding each row's `xmax` (deletion LSN, or `u64::MAX` if
+/// live). A flushed tombstone has `xmax == xmin`, so it is visible-but-deleted at any
+/// snapshot past its creation, suppressing the row's stale copy in older segments.
+pub const SYS_XMAX_COL: u32 = u32::MAX - 2;
 
 /// A single-node write engine (WAL + memtable).
 pub struct Engine {
@@ -115,24 +119,39 @@ impl Engine {
         })
     }
 
-    /// Flush the live rows to a fully-indexed `.vss` file: column chunks, an `xmin` system
-    /// column for MVCC, and the embedded HNSW / text / edge index sections built from the
-    /// memtable's columns. Returns the number of rows written.
+    /// Flush every visible row (live rows **and** tombstones) to a fully-indexed `.vss`
+    /// file: column chunks, `xmin`/`xmax` system columns for MVCC, and the embedded HNSW /
+    /// text / edge index sections built from the live rows. Persisting tombstones lets a
+    /// delete keep suppressing the row's stale copy in older segments. Returns the number
+    /// of entries written (live + tombstones).
     pub fn flush_to<P: AsRef<Path>>(&self, vss_path: P) -> io::Result<usize> {
-        let versioned = self.mem.live_rows_versioned();
-        let rows: Vec<(u64, &Row)> = versioned.iter().map(|(id, _, r)| (*id, *r)).collect();
-        let n = rows.len();
-        let translation: Vec<u64> = rows.iter().map(|(id, _)| *id).collect();
+        let visible = self.mem.visible_entries_versioned();
+        let entries: Vec<(u64, Option<&Row>)> = visible.iter().map(|(id, _, r)| (*id, *r)).collect();
+        let n = entries.len();
+        let translation: Vec<u64> = visible.iter().map(|(id, _, _)| *id).collect();
+        let live_count = visible.iter().filter(|(_, _, r)| r.is_some()).count() as u64;
+        let tombstone_count = n as u64 - live_count;
 
-        let mut columns = build_columns(&rows);
-        // xmin system column (creation LSN per row, aligned to local offset / row order).
+        let mut columns = build_columns(&entries);
+        // xmin: creation LSN per entry. xmax: deletion LSN for tombstones (xmax == xmin),
+        // u64::MAX for live rows. Both aligned to local offset / entry order.
         columns.push(Column {
             column_id: SYS_XMIN_COL,
             is_system: true,
-            values: ColumnValues::I64(versioned.iter().map(|(_, x, _)| Some(*x as i64)).collect()),
+            values: ColumnValues::I64(visible.iter().map(|(_, x, _)| Some(*x as i64)).collect()),
+        });
+        columns.push(Column {
+            column_id: SYS_XMAX_COL,
+            is_system: true,
+            values: ColumnValues::I64(
+                visible
+                    .iter()
+                    .map(|(_, x, r)| Some(if r.is_some() { u64::MAX as i64 } else { *x as i64 }))
+                    .collect(),
+            ),
         });
 
-        let extra = build_index_sections(&rows);
+        let extra = build_index_sections(&entries);
 
         let meta = FileMeta {
             file_uuid: [0u8; 16],
@@ -145,8 +164,8 @@ impl Engine {
             mvcc: MvccSummary {
                 min_xmin: self.mem.min_lsn(),
                 max_xmax: u64::MAX,
-                tombstone_count: 0,
-                live_count: n as u64,
+                tombstone_count,
+                live_count,
             },
             writer_version: "ll-engine".into(),
         };
@@ -156,20 +175,24 @@ impl Engine {
     }
 }
 
-/// Build the embedded index sections (HNSW / Text / Edge) from the rows' columns. Each
-/// node/doc is identified by its local offset (row order); edge targets are global ids.
-fn build_index_sections(rows: &[(u64, &Row)]) -> Vec<RawSection> {
-    let n = rows.len();
-    let cids: BTreeSet<u32> = rows.iter().flat_map(|(_, r)| r.keys().copied()).collect();
+/// Build the embedded index sections (HNSW / Text / Edge) from the live entries' columns.
+/// Each node/doc is identified by its local offset (entry order, including tombstone slots);
+/// tombstones contribute no vector/doc/edges. Edge targets are global ids.
+fn build_index_sections(entries: &[(u64, Option<&Row>)]) -> Vec<RawSection> {
+    let n = entries.len();
+    let cids: BTreeSet<u32> = entries
+        .iter()
+        .flat_map(|(_, r)| r.iter().flat_map(|row| row.keys().copied()))
+        .collect();
     let mut extra = Vec::new();
     for cid in cids {
-        match first_value(rows, cid) {
+        match first_value(entries, cid) {
             Some(Value::Vector(first)) => {
                 let dim = first.len();
                 let mut idx = Hnsw::new(dim, HnswParams::default());
                 let mut local_offsets = Vec::new();
-                for (local, (_, row)) in rows.iter().enumerate() {
-                    if let Some(Value::Vector(v)) = row.get(&cid) {
+                for (local, (_, row)) in entries.iter().enumerate() {
+                    if let Some(Value::Vector(v)) = row.and_then(|r| r.get(&cid)) {
                         if v.len() == dim {
                             idx.insert(v.clone());
                             local_offsets.push(local as u32);
@@ -180,9 +203,9 @@ fn build_index_sections(rows: &[(u64, &Row)]) -> Vec<RawSection> {
                 extra.push(section(SectionType::Hnsw, cid, serialize_hnsw(&idx, cid, &local_offsets)));
             }
             Some(Value::Utf8(_)) => {
-                let docs: Vec<Option<&str>> = rows
+                let docs: Vec<Option<&str>> = entries
                     .iter()
-                    .map(|(_, r)| match r.get(&cid) {
+                    .map(|(_, r)| match r.and_then(|row| row.get(&cid)) {
                         Some(Value::Utf8(s)) => Some(s.as_str()),
                         _ => None,
                     })
@@ -192,8 +215,8 @@ fn build_index_sections(rows: &[(u64, &Row)]) -> Vec<RawSection> {
             }
             Some(Value::Edges(_)) => {
                 let mut edges = Vec::new();
-                for (local, (_, row)) in rows.iter().enumerate() {
-                    if let Some(Value::Edges(ts)) = row.get(&cid) {
+                for (local, (_, row)) in entries.iter().enumerate() {
+                    if let Some(Value::Edges(ts)) = row.and_then(|r| r.get(&cid)) {
                         for &t in ts {
                             edges.push((local as u32, t));
                         }
@@ -217,8 +240,8 @@ fn section(kind: SectionType, column_id: u32, bytes: Vec<u8>) -> RawSection {
     }
 }
 
-fn first_value<'a>(rows: &'a [(u64, &Row)], cid: u32) -> Option<&'a Value> {
-    rows.iter().find_map(|(_, r)| match r.get(&cid) {
+fn first_value<'a>(entries: &'a [(u64, Option<&Row>)], cid: u32) -> Option<&'a Value> {
+    entries.iter().find_map(|(_, r)| match r.and_then(|row| row.get(&cid)) {
         Some(Value::Null) | None => None,
         Some(v) => Some(v),
     })
@@ -234,9 +257,9 @@ enum ColKind {
     Vector(u16),
 }
 
-fn infer_kind(rows: &[(u64, &Row)], cid: u32) -> Option<ColKind> {
-    for (_, r) in rows {
-        match r.get(&cid) {
+fn infer_kind(entries: &[(u64, Option<&Row>)], cid: u32) -> Option<ColKind> {
+    for (_, r) in entries {
+        match r.and_then(|row| row.get(&cid)) {
             Some(Value::Bool(_)) => return Some(ColKind::Bool),
             Some(Value::I64(_)) => return Some(ColKind::I64),
             Some(Value::F64(_)) => return Some(ColKind::F64),
@@ -248,44 +271,55 @@ fn infer_kind(rows: &[(u64, &Row)], cid: u32) -> Option<ColKind> {
     None
 }
 
-/// Convert row-oriented memtable rows into ll-format columns (row order == local offset).
-fn build_columns(rows: &[(u64, &Row)]) -> Vec<Column> {
-    let cids: BTreeSet<u32> = rows.iter().flat_map(|(_, r)| r.keys().copied()).collect();
+/// Convert the flush entries into ll-format columns (entry order == local offset). A
+/// tombstone entry (`None` row) contributes a null in every data column.
+fn build_columns(entries: &[(u64, Option<&Row>)]) -> Vec<Column> {
+    let cids: BTreeSet<u32> = entries
+        .iter()
+        .flat_map(|(_, r)| r.iter().flat_map(|row| row.keys().copied()))
+        .collect();
     let mut columns = Vec::with_capacity(cids.len());
     for cid in cids {
         // Skip columns we can't type as a scalar/vector column (edge columns and
         // all-null columns); edges are flushed as Edge sections in a later milestone.
-        let Some(kind) = infer_kind(rows, cid) else {
+        let Some(kind) = infer_kind(entries, cid) else {
             continue;
         };
+        fn cell(r: Option<&Row>, cid: u32) -> Option<&Value> {
+            r.and_then(|row| row.get(&cid))
+        }
         let values = match kind {
             ColKind::Bool => ColumnValues::Bool(
-                rows.iter()
-                    .map(|(_, r)| match r.get(&cid) {
+                entries
+                    .iter()
+                    .map(|(_, r)| match cell(*r, cid) {
                         Some(Value::Bool(b)) => Some(*b),
                         _ => None,
                     })
                     .collect(),
             ),
             ColKind::I64 => ColumnValues::I64(
-                rows.iter()
-                    .map(|(_, r)| match r.get(&cid) {
+                entries
+                    .iter()
+                    .map(|(_, r)| match cell(*r, cid) {
                         Some(Value::I64(x)) => Some(*x),
                         _ => None,
                     })
                     .collect(),
             ),
             ColKind::F64 => ColumnValues::F64(
-                rows.iter()
-                    .map(|(_, r)| match r.get(&cid) {
+                entries
+                    .iter()
+                    .map(|(_, r)| match cell(*r, cid) {
                         Some(Value::F64(x)) => Some(*x),
                         _ => None,
                     })
                     .collect(),
             ),
             ColKind::Utf8 => ColumnValues::Utf8(
-                rows.iter()
-                    .map(|(_, r)| match r.get(&cid) {
+                entries
+                    .iter()
+                    .map(|(_, r)| match cell(*r, cid) {
                         Some(Value::Utf8(s)) => Some(s.clone()),
                         _ => None,
                     })
@@ -293,9 +327,9 @@ fn build_columns(rows: &[(u64, &Row)]) -> Vec<Column> {
             ),
             ColKind::Vector(dim) => ColumnValues::Vector {
                 dim,
-                data: rows
+                data: entries
                     .iter()
-                    .map(|(_, r)| match r.get(&cid) {
+                    .map(|(_, r)| match cell(*r, cid) {
                         Some(Value::Vector(v)) => Some(v.clone()),
                         _ => None,
                     })

@@ -5,7 +5,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use ll_engine::{Value, SYS_XMIN_COL};
+use ll_engine::{Value, SYS_XMAX_COL, SYS_XMIN_COL};
 use ll_format::{ColumnValues, LlFile, SectionType};
 use ll_graph::EdgeView;
 use ll_index::HnswView;
@@ -21,6 +21,9 @@ pub struct FileSource<'a> {
     global_to_local: HashMap<u64, u32>,
     /// `xmin` per local offset (creation LSN); 0 if the file has no MVCC column.
     xmin: Vec<u64>,
+    /// `xmax` per local offset (deletion LSN; `u64::MAX` = live). A tombstone row has
+    /// `xmax == xmin`. Defaults to all-live for legacy files without the column.
+    xmax: Vec<u64>,
     /// Per I64 column: `(value, local_offset)` sorted by value — a scalar index for fast
     /// predicate evaluation (built once; the file is immutable).
     scalar_idx: HashMap<u32, Vec<(i64, u32)>>,
@@ -44,11 +47,20 @@ impl<'a> FileSource<'a> {
             Some(ColumnValues::I64(v)) => v.iter().map(|x| x.map(|i| i as u64).unwrap_or(0)).collect(),
             _ => vec![0u64; n],
         };
+        let xmax = match file
+            .columns
+            .iter()
+            .find(|c| c.column_id == SYS_XMAX_COL)
+            .map(|c| &c.values)
+        {
+            Some(ColumnValues::I64(v)) => v.iter().map(|x| x.map(|i| i as u64).unwrap_or(u64::MAX)).collect(),
+            _ => vec![u64::MAX; n],
+        };
 
         // Build a sorted scalar index per (non-system) I64 column.
         let mut scalar_idx = HashMap::new();
         for c in &file.columns {
-            if c.column_id == SYS_XMIN_COL {
+            if c.column_id == SYS_XMIN_COL || c.column_id == SYS_XMAX_COL {
                 continue;
             }
             if let ColumnValues::I64(v) = &c.values {
@@ -66,12 +78,21 @@ impl<'a> FileSource<'a> {
             file,
             global_to_local,
             xmin,
+            xmax,
             scalar_idx,
         }
     }
 
+    /// The row existed (was created) as of `snapshot` — regardless of later deletion.
     fn visible(&self, local: u32, snapshot: u64) -> bool {
         (local as usize) < self.xmin.len() && self.xmin[local as usize] <= snapshot
+    }
+
+    /// The row is created and not yet deleted as of `snapshot` (a live, data-bearing row).
+    fn live(&self, local: u32, snapshot: u64) -> bool {
+        (local as usize) < self.xmin.len()
+            && self.xmin[local as usize] <= snapshot
+            && self.xmax.get(local as usize).copied().unwrap_or(u64::MAX) > snapshot
     }
 
     fn global(&self, local: u32) -> u64 {
@@ -109,7 +130,7 @@ impl Source for FileSource<'_> {
         let mut scored = Vec::new();
         for nb in view.search(query, ef) {
             let local = nb.local_offset;
-            if !self.visible(local, snapshot) {
+            if !self.live(local, snapshot) {
                 continue;
             }
             if let Some(v) = self.vector_at(col, local) {
@@ -130,7 +151,7 @@ impl Source for FileSource<'_> {
         };
         let mut scored = Vec::new();
         for (doc, score) in view.bm25(query, k * 4) {
-            if self.visible(doc, snapshot) {
+            if self.live(doc, snapshot) {
                 scored.push((self.global(doc), score));
             }
         }
@@ -141,7 +162,7 @@ impl Source for FileSource<'_> {
         let Some(&local) = self.global_to_local.get(&src) else {
             return Vec::new();
         };
-        if !self.visible(local, snapshot) {
+        if !self.live(local, snapshot) {
             return Vec::new();
         }
         let Some(bytes) = self.file.section(SectionType::Edge, col) else {
@@ -153,7 +174,7 @@ impl Source for FileSource<'_> {
         view.out_neighbors(local)
             .into_iter()
             .filter(|tgt| match self.global_to_local.get(tgt) {
-                Some(&tl) => self.visible(tl, snapshot),
+                Some(&tl) => self.live(tl, snapshot),
                 None => false, // target lives in another source; the planner resolves it
             })
             .collect()
@@ -168,14 +189,14 @@ impl Source for FileSource<'_> {
         };
         view.in_neighbors(tgt)
             .into_iter()
-            .filter(|&local| self.visible(local, snapshot))
+            .filter(|&local| self.live(local, snapshot))
             .map(|local| self.global(local))
             .collect()
     }
 
     fn scalar(&self, row_id: u64, col: u32, snapshot: u64) -> Option<Value> {
         let &local = self.global_to_local.get(&row_id)?;
-        if !self.visible(local, snapshot) {
+        if !self.live(local, snapshot) {
             return None;
         }
         cell_to_value(self.column(col)?, local as usize)
@@ -205,7 +226,7 @@ impl Source for FileSource<'_> {
         let mut out: Vec<u64> = acc
             .unwrap_or_default()
             .into_iter()
-            .filter(|&l| self.visible(l, snapshot))
+            .filter(|&l| self.live(l, snapshot))
             .map(|l| self.global(l))
             .collect();
         out.sort_unstable();
@@ -214,17 +235,27 @@ impl Source for FileSource<'_> {
 
     fn all_rows(&self, snapshot: u64) -> Vec<u64> {
         (0..self.file.translation_table.len() as u32)
-            .filter(|&local| self.visible(local, snapshot))
+            .filter(|&local| self.live(local, snapshot))
             .map(|local| self.global(local))
             .collect()
     }
 
     fn vector(&self, col: u32, row_id: u64, snapshot: u64) -> Option<Vec<f32>> {
         let &local = self.global_to_local.get(&row_id)?;
-        if !self.visible(local, snapshot) {
+        if !self.live(local, snapshot) {
             return None;
         }
         self.vector_at(col, local).map(|v| v.to_vec())
+    }
+
+    fn version_at(&self, row_id: u64, snapshot: u64) -> Option<(u64, bool)> {
+        let &local = self.global_to_local.get(&row_id)?;
+        if !self.visible(local, snapshot) {
+            return None; // not created as of this snapshot — this segment has no version
+        }
+        let stamp = self.xmin[local as usize];
+        let deleted = self.xmax.get(local as usize).copied().unwrap_or(u64::MAX) <= snapshot;
+        Some((stamp, deleted))
     }
 }
 

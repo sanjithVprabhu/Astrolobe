@@ -73,23 +73,39 @@ fn flush_writes_a_vss_file() {
     e.delete(2).unwrap();
 
     let n = e.flush_to(&vss.0).unwrap();
-    assert_eq!(n, 2); // rows 1 and 3 are live
+    assert_eq!(n, 3); // rows 1 and 3 are live; row 2 is persisted as a tombstone
 
-    // Reopen the .vss file and verify the persisted columns.
+    // Reopen the .vss file and verify the persisted columns. The deleted row 2 keeps its
+    // slot (so its tombstone suppresses any older copy), with null data and xmax == xmin.
     let file = read_file(&vss.0).unwrap();
-    assert_eq!(file.preamble.row_count, 2);
-    assert_eq!(file.translation_table, vec![1, 3]); // live row ids in order
+    assert_eq!(file.preamble.row_count, 3);
+    assert_eq!(file.translation_table, vec![1, 2, 3]); // row ids in order, incl. tombstone
 
     let name_col = file.columns.iter().find(|c| c.column_id == 1).unwrap();
     match &name_col.values {
         ColumnValues::Utf8(v) => {
-            assert_eq!(v, &vec![Some("x".to_string()), Some("z".to_string())]);
+            assert_eq!(v, &vec![Some("x".to_string()), None, Some("z".to_string())]);
         }
         _ => panic!("expected utf8 name column"),
     }
     let score_col = file.columns.iter().find(|c| c.column_id == 2).unwrap();
     match &score_col.values {
-        ColumnValues::I64(v) => assert_eq!(v, &vec![Some(11), Some(33)]),
+        ColumnValues::I64(v) => assert_eq!(v, &vec![Some(11), None, Some(33)]),
         _ => panic!("expected i64 score column"),
+    }
+
+    // The tombstone is marked: row 2 (local offset 1) has a finite xmax; live rows don't.
+    let xmax = file
+        .columns
+        .iter()
+        .find(|c| c.column_id == ll_engine::SYS_XMAX_COL)
+        .unwrap();
+    match &xmax.values {
+        ColumnValues::I64(v) => {
+            assert_eq!(v[0], Some(-1)); // row 1 live: xmax = u64::MAX (-1 as i64)
+            assert_ne!(v[1], Some(-1)); // row 2 tombstone: finite xmax
+            assert_eq!(v[2], Some(-1)); // row 3 live
+        }
+        _ => panic!("expected i64 xmax column"),
     }
 }

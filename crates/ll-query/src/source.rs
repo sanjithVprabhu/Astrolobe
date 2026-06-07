@@ -39,6 +39,13 @@ pub trait Source: Sync {
     /// A row's full-precision vector for a column (for exact pre-filter distance).
     fn vector(&self, col: u32, row_id: u64, snapshot: u64) -> Option<Vec<f32>>;
 
+    /// The newest version of `row_id` this source holds, visible at `snapshot`, as
+    /// `(stamp, deleted)`: `stamp` is the version's creation LSN (globally monotonic, so
+    /// higher = newer) and `deleted` marks a tombstone. `None` if this source has no
+    /// visible version. The executor compares stamps across sources to resolve
+    /// newest-version-wins, so an updated/deleted row suppresses its stale copy elsewhere.
+    fn version_at(&self, row_id: u64, snapshot: u64) -> Option<(u64, bool)>;
+
     /// Rows satisfying all `preds` via a scalar index, in O(log N + matches), if every
     /// predicate is on an indexed column with a supported op; otherwise `None` (the caller
     /// falls back to a scan). Default: no index.
@@ -143,5 +150,9 @@ impl Source for Memtable {
             Value::Vector(v) => Some(v.clone()),
             _ => None,
         }
+    }
+
+    fn version_at(&self, row_id: u64, snapshot: u64) -> Option<(u64, bool)> {
+        Memtable::version_at(self, row_id, snapshot)
     }
 }

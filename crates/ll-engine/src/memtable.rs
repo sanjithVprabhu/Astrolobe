@@ -93,6 +93,19 @@ impl Memtable {
         self.rows.get(&row_id).and_then(|vs| Self::visible_at(vs, snapshot))
     }
 
+    /// The newest version of `row_id` visible at `snapshot`, as `(stamp, deleted)` — `stamp`
+    /// is its creation LSN (globally monotonic; higher = newer) and `deleted` marks a
+    /// tombstone. `None` if no version is visible. The executor uses this to resolve
+    /// newest-version-wins across the memtable and flushed segments.
+    pub fn version_at(&self, row_id: u64, snapshot: u64) -> Option<(u64, bool)> {
+        self.rows.get(&row_id).and_then(|vs| {
+            vs.iter()
+                .rev()
+                .find(|v| v.xmin <= snapshot && snapshot < v.xmax)
+                .map(|v| (v.xmin, v.row.is_none()))
+        })
+    }
+
     /// All rows visible at `snapshot`, ascending by row id.
     pub fn scan(&self, snapshot: u64) -> Vec<(u64, &Row)> {
         self.rows
@@ -116,6 +129,23 @@ impl Memtable {
                     .rev()
                     .find(|v| v.xmin <= t && t < v.xmax)
                     .and_then(|v| v.row.as_ref().map(|r| (*id, v.xmin, r)))
+            })
+            .collect()
+    }
+
+    /// Every row with a version visible at the latest snapshot, **including tombstones**, as
+    /// `(row_id, xmin, Option<&Row>)` (`None` = tombstone). Flush uses this so a delete is
+    /// persisted into the new segment and continues to suppress the row's stale copy in any
+    /// older segment — otherwise dropping the tombstone at flush would resurrect it.
+    pub fn visible_entries_versioned(&self) -> Vec<(u64, u64, Option<&Row>)> {
+        let t = self.snapshot_lsn();
+        self.rows
+            .iter()
+            .filter_map(|(id, vs)| {
+                vs.iter()
+                    .rev()
+                    .find(|v| v.xmin <= t && t < v.xmax)
+                    .map(|v| (*id, v.xmin, v.row.as_ref()))
             })
             .collect()
     }
