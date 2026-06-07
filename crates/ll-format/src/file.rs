@@ -14,6 +14,7 @@ use crate::column::{decode_column_chunk, encode_column_chunk, Column, DEFAULT_RO
 use crate::error::{FormatError, Result};
 use crate::footer::{Footer, MvccSummary, SectionEncoding, SectionEntry, SectionType};
 use crate::preamble::{Preamble, FORMAT_VERSION, MAGIC, PREAMBLE_LEN};
+use crate::types::ColumnValues;
 
 /// Size of the fixed trailer at the end of the file.
 pub const TRAILER_LEN: usize = 16;
@@ -93,6 +94,21 @@ pub fn write_file_with<P: AsRef<Path>>(
                 col.values.len(),
                 meta.row_count
             )));
+        }
+        if let ColumnValues::Vector { dim, data } = &col.values {
+            for (i, x) in data.iter().enumerate() {
+                if let Some(v) = x {
+                    if v.len() != *dim as usize {
+                        return Err(FormatError::Decode(format!(
+                            "column {} row {} vector length {} != declared dim {}",
+                            col.column_id,
+                            i,
+                            v.len(),
+                            dim
+                        )));
+                    }
+                }
+            }
         }
     }
 

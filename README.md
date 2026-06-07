@@ -21,7 +21,10 @@ Pre-alpha. Building bottom-up per the v0 plan (D-004). Current milestone:
   - ✅ Step 2: scalar column chunks (plain encoding, null validity bitmaps, multi-page
     layout with per-page CRC, page index, per-page zone maps in the footer) for Bool /
     I32 / I64 / F32 / F64 / Utf8 / TimestampNanos.
-  - Next: vector column chunks (f32 + int8 quantization), then the HNSW section.
+  - ✅ Step 3: f32 vector column chunks (fixed dimension, nulls for pending embeddings,
+    per-page centroid + max-radius zone maps for vector pruning).
+  - Next: the HNSW section (int8-quantized pages + full-precision rerank), where the
+    filtered-vector benchmark lives.
 
 ## Build
 

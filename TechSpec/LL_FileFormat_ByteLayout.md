@@ -364,7 +364,12 @@ clear corruption error and marks the file suspect rather than returning bad data
 2. ✅ Scalar column chunks (plain + nulls), per-page zone maps, translation table.
    (Still TODO: dict/RLE/delta/FOR encodings behind the `encoding` byte; per-page ZSTD
    compression — v0 pages are stored uncompressed.)
-3. Vector column chunks (f32) + int8 quantization path.  ⟵ next
+3. ✅ Vector column chunks (f32, nullable) with per-page centroid + max-radius zone
+   maps. (Deviations to revisit: on-disk 16-byte vector alignment is NOT yet enforced —
+   v0 copies into an aligned `Vec<f32>` on read, so strict on-disk padding is deferred
+   to the mmap/buffer-pool milestone. Column-level int8/fp16 quantization is deferred;
+   int8 is implemented where it's actually needed — the HNSW section — so the column
+   chunk keeps full precision for exact rerank.)
 4. HNSW section: build from a flat vector set, fixed-slot pages, upper blob, rerank.
 5. Text section: FST + PFOR-Delta postings + skip lists + score-aug aux.
 6. Edge section: forward CSR + properties, then reverse + bloom, then compressed MVCC.

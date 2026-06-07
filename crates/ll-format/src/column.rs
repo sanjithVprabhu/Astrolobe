@@ -75,7 +75,13 @@ pub(crate) fn encode_column_chunk(col: &Column, rows_per_page: u32) -> EncodedCh
 
         index.push((page_offset, clen, ulen, rows, s as u32));
 
-        let (min, max) = minmax(&col.values, s, e);
+        let (min, max, centroid, max_radius) = if lt == LogicalType::Vector {
+            let (c, r) = vector_centroid(&col.values, s, e);
+            (Vec::new(), Vec::new(), c, r)
+        } else {
+            let (mn, mx) = minmax(&col.values, s, e);
+            (mn, mx, Vec::new(), 0.0)
+        };
         zone_maps.push(ZoneMap {
             column_id: col.column_id,
             page_index: p as u32,
@@ -84,8 +90,8 @@ pub(crate) fn encode_column_chunk(col: &Column, rows_per_page: u32) -> EncodedCh
             null_count: null_count_range(&col.values, s, e),
             distinct_estimate: 0, // unknown in v0
             total: rows as u64,
-            centroid: Vec::new(),
-            max_radius: 0.0,
+            centroid,
+            max_radius,
         });
     }
 
@@ -115,8 +121,8 @@ pub(crate) fn encode_column_chunk(col: &Column, rows_per_page: u32) -> EncodedCh
     w.u8(ENCODING_PLAIN);
     w.u8(COMPRESSION_NONE);
     w.u16(flags);
-    w.u16(0); // vector_quant
-    w.u16(0); // vector_dim
+    w.u16(0); // vector_quant (0 = f32 full precision; int8 lives in the HNSW section)
+    w.u16(col.values.vector_dim().unwrap_or(0));
     w.u64(n as u64); // value_count
     w.u64(col.values.null_count());
     w.u32(num_pages as u32);
@@ -139,7 +145,7 @@ pub(crate) fn decode_column_chunk(bytes: &[u8]) -> Result<Column> {
     let _compression = r.u8()?;
     let flags = r.u16()?;
     let _vector_quant = r.u16()?;
-    let _vector_dim = r.u16()?;
+    let vector_dim = r.u16()?;
     let value_count = r.u64()? as usize;
     let _null_count = r.u64()?;
     let num_pages = r.u32()? as usize;
@@ -176,10 +182,30 @@ pub(crate) fn decode_column_chunk(bytes: &[u8]) -> Result<Column> {
                 found: found_crc,
             });
         }
-        segments.push(decode_page_payload(payload, rows, nullable, lt)?);
+        segments.push(decode_page_payload(payload, rows, nullable, lt, vector_dim)?);
     }
 
-    let values = ColumnValues::concat(segments, lt)?;
+    let values = if lt == LogicalType::Vector {
+        // Build directly so the dim from the header is authoritative even with 0 rows.
+        let mut data = Vec::new();
+        for seg in segments {
+            match seg {
+                ColumnValues::Vector { data: d, .. } => data.extend(d),
+                other => {
+                    return Err(FormatError::Decode(format!(
+                        "page type {:?} in vector chunk",
+                        other.logical_type()
+                    )))
+                }
+            }
+        }
+        ColumnValues::Vector {
+            dim: vector_dim,
+            data,
+        }
+    } else {
+        ColumnValues::concat(segments, lt)?
+    };
     if values.len() != value_count {
         return Err(FormatError::Decode(format!(
             "decoded {} values but header says {}",
@@ -204,6 +230,7 @@ fn is_some_at(col: &ColumnValues, i: usize) -> bool {
         ColumnValues::F32(v) => v[i].is_some(),
         ColumnValues::F64(v) => v[i].is_some(),
         ColumnValues::Utf8(v) => v[i].is_some(),
+        ColumnValues::Vector { data, .. } => data[i].is_some(),
         ColumnValues::TimestampNanos(v) => v[i].is_some(),
     }
 }
@@ -266,6 +293,20 @@ fn encode_page_payload(col: &ColumnValues, s: usize, e: usize, nullable: bool) -
             }
             out.extend_from_slice(&data);
         }
+        ColumnValues::Vector { dim, data } => {
+            let d = *dim as usize;
+            for x in &data[s..e] {
+                match x {
+                    Some(v) => {
+                        debug_assert_eq!(v.len(), d);
+                        for c in v {
+                            out.extend_from_slice(&c.to_le_bytes());
+                        }
+                    }
+                    None => out.extend(std::iter::repeat_n(0u8, d * 4)),
+                }
+            }
+        }
     }
     out
 }
@@ -275,6 +316,7 @@ fn decode_page_payload(
     m: usize,
     nullable: bool,
     lt: LogicalType,
+    dim: u16,
 ) -> Result<ColumnValues> {
     let mut pos = 0usize;
     let valid: Vec<bool> = if nullable {
@@ -311,7 +353,28 @@ fn decode_page_payload(
         return Ok(ColumnValues::Utf8(out));
     }
 
-    let w = lt.fixed_width().expect("non-utf8 type has fixed width");
+    if lt == LogicalType::Vector {
+        let d = dim as usize;
+        let w = d * 4;
+        let vals = take(buf, pos, w * m)?;
+        let mut out = Vec::with_capacity(m);
+        for (j, valid_j) in valid.iter().enumerate() {
+            if *valid_j {
+                let base = j * w;
+                let mut row = Vec::with_capacity(d);
+                for k in 0..d {
+                    let off = base + k * 4;
+                    row.push(f32::from_le_bytes(vals[off..off + 4].try_into().unwrap()));
+                }
+                out.push(Some(row));
+            } else {
+                out.push(None);
+            }
+        }
+        return Ok(ColumnValues::Vector { dim, data: out });
+    }
+
+    let w = lt.fixed_width().expect("non-utf8/non-vector type has fixed width");
     let vals = take(buf, pos, w * m)?;
     macro_rules! build {
         ($variant:ident, $ty:ty, $from:expr) => {{
@@ -336,7 +399,7 @@ fn decode_page_payload(
         LogicalType::TimestampNanos => {
             build!(TimestampNanos, i64, |c: &[u8]| i64::from_le_bytes(c.try_into().unwrap()))
         }
-        LogicalType::Utf8 => unreachable!("handled above"),
+        LogicalType::Utf8 | LogicalType::Vector => unreachable!("handled above"),
     })
 }
 
@@ -440,7 +503,43 @@ fn minmax(col: &ColumnValues, s: usize, e: usize) -> (Vec<u8>, Vec<u8>) {
                 hi.map(|x| x.as_bytes().to_vec()),
             )
         }
+        // Vectors use centroid/max_radius zone maps instead of min/max.
+        ColumnValues::Vector { .. } => (vec![], vec![]),
     }
+}
+
+/// Per-page vector zone map: the mean vector (centroid) and the maximum L2 distance from
+/// any non-null vector to that centroid. Empty/0 when the page has no non-null vector.
+fn vector_centroid(col: &ColumnValues, s: usize, e: usize) -> (Vec<f32>, f32) {
+    let ColumnValues::Vector { dim, data } = col else {
+        return (Vec::new(), 0.0);
+    };
+    let d = *dim as usize;
+    let mut sum = vec![0f64; d];
+    let mut count = 0u64;
+    for v in data[s..e].iter().flatten() {
+        for (k, c) in v.iter().enumerate() {
+            sum[k] += *c as f64;
+        }
+        count += 1;
+    }
+    if count == 0 {
+        return (Vec::new(), 0.0);
+    }
+    let centroid: Vec<f32> = sum.iter().map(|x| (x / count as f64) as f32).collect();
+    let mut max_radius = 0f32;
+    for v in data[s..e].iter().flatten() {
+        let mut acc = 0f64;
+        for (k, c) in v.iter().enumerate() {
+            let diff = *c as f64 - centroid[k] as f64;
+            acc += diff * diff;
+        }
+        let r = acc.sqrt() as f32;
+        if r > max_radius {
+            max_radius = r;
+        }
+    }
+    (centroid, max_radius)
 }
 
 fn bytes_pair(lo: Option<Vec<u8>>, hi: Option<Vec<u8>>) -> (Vec<u8>, Vec<u8>) {

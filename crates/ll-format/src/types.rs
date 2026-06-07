@@ -1,7 +1,5 @@
-//! Scalar logical types and the in-memory column value model used when writing chunks.
-//!
-//! See `TechSpec/LL_FileFormat_ByteLayout.md` §2. Vector/edge column types are added in
-//! later milestones; this module covers the scalar subset.
+//! Scalar + vector logical types and the in-memory column value model used when writing
+//! chunks. See `TechSpec/LL_FileFormat_ByteLayout.md` §2. Edge column types come later.
 
 use crate::error::{FormatError, Result};
 
@@ -15,6 +13,8 @@ pub enum LogicalType {
     F32 = 10,
     F64 = 11,
     Utf8 = 20,
+    /// Fixed-dimension `f32` vector (dimension carried in the chunk header).
+    Vector = 30,
     /// 64-bit signed nanoseconds since the Unix epoch.
     TimestampNanos = 50,
 }
@@ -28,25 +28,28 @@ impl LogicalType {
             10 => LogicalType::F32,
             11 => LogicalType::F64,
             20 => LogicalType::Utf8,
+            30 => LogicalType::Vector,
             50 => LogicalType::TimestampNanos,
             other => return Err(FormatError::Decode(format!("bad LogicalType tag {other}"))),
         })
     }
 
-    /// Fixed serialized width in bytes, or `None` for variable-length types (Utf8).
+    /// Fixed serialized width in bytes for the simple scalar types. Returns `None` for
+    /// variable-length (`Utf8`) and dimension-parameterized (`Vector`) types, which are
+    /// handled specially by the chunk codec.
     pub fn fixed_width(self) -> Option<usize> {
         match self {
             LogicalType::Bool => Some(1),
             LogicalType::I32 | LogicalType::F32 => Some(4),
             LogicalType::I64 | LogicalType::F64 | LogicalType::TimestampNanos => Some(8),
-            LogicalType::Utf8 => None,
+            LogicalType::Utf8 | LogicalType::Vector => None,
         }
     }
 }
 
 /// Column data held in memory for writing. Each element is `Option<T>` so nulls are
 /// represented naturally; a validity bitmap is emitted only when at least one value is
-/// null.
+/// null. `Vector` rows are `Option<Vec<f32>>`, each `Some` having length `dim`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ColumnValues {
     Bool(Vec<Option<bool>>),
@@ -55,6 +58,7 @@ pub enum ColumnValues {
     F32(Vec<Option<f32>>),
     F64(Vec<Option<f64>>),
     Utf8(Vec<Option<String>>),
+    Vector { dim: u16, data: Vec<Option<Vec<f32>>> },
     TimestampNanos(Vec<Option<i64>>),
 }
 
@@ -67,7 +71,16 @@ impl ColumnValues {
             ColumnValues::F32(_) => LogicalType::F32,
             ColumnValues::F64(_) => LogicalType::F64,
             ColumnValues::Utf8(_) => LogicalType::Utf8,
+            ColumnValues::Vector { .. } => LogicalType::Vector,
             ColumnValues::TimestampNanos(_) => LogicalType::TimestampNanos,
+        }
+    }
+
+    /// Vector dimension, if this is a vector column.
+    pub fn vector_dim(&self) -> Option<u16> {
+        match self {
+            ColumnValues::Vector { dim, .. } => Some(*dim),
+            _ => None,
         }
     }
 
@@ -79,6 +92,7 @@ impl ColumnValues {
             ColumnValues::F32(v) => v.len(),
             ColumnValues::F64(v) => v.len(),
             ColumnValues::Utf8(v) => v.len(),
+            ColumnValues::Vector { data, .. } => data.len(),
             ColumnValues::TimestampNanos(v) => v.len(),
         }
     }
@@ -96,6 +110,7 @@ impl ColumnValues {
             ColumnValues::F32(v) => v.iter().any(|x| x.is_none()),
             ColumnValues::F64(v) => v.iter().any(|x| x.is_none()),
             ColumnValues::Utf8(v) => v.iter().any(|x| x.is_none()),
+            ColumnValues::Vector { data, .. } => data.iter().any(|x| x.is_none()),
             ColumnValues::TimestampNanos(v) => v.iter().any(|x| x.is_none()),
         }
     }
@@ -109,12 +124,14 @@ impl ColumnValues {
             ColumnValues::F32(v) => v.iter().filter(|x| x.is_none()).count(),
             ColumnValues::F64(v) => v.iter().filter(|x| x.is_none()).count(),
             ColumnValues::Utf8(v) => v.iter().filter(|x| x.is_none()).count(),
+            ColumnValues::Vector { data, .. } => data.iter().filter(|x| x.is_none()).count(),
             ColumnValues::TimestampNanos(v) => v.iter().filter(|x| x.is_none()).count(),
         };
         c as u64
     }
 
-    /// Concatenate per-page segments (all of `lt`) into one column.
+    /// Concatenate per-page segments (all of `lt`) into one column. For `Vector`, `dim`
+    /// is taken from the segments (callers with 0 rows construct the column directly).
     pub fn concat(parts: Vec<ColumnValues>, lt: LogicalType) -> Result<Self> {
         macro_rules! merge {
             ($variant:ident) => {{
@@ -122,13 +139,7 @@ impl ColumnValues {
                 for p in parts {
                     match p {
                         ColumnValues::$variant(v) => out.extend(v),
-                        other => {
-                            return Err(FormatError::Decode(format!(
-                                "page type {:?} does not match chunk type {:?}",
-                                other.logical_type(),
-                                lt
-                            )))
-                        }
+                        other => return Err(type_mismatch(other.logical_type(), lt)),
                     }
                 }
                 ColumnValues::$variant(out)
@@ -142,10 +153,24 @@ impl ColumnValues {
             LogicalType::F64 => merge!(F64),
             LogicalType::Utf8 => merge!(Utf8),
             LogicalType::TimestampNanos => merge!(TimestampNanos),
+            LogicalType::Vector => {
+                let mut dim = 0u16;
+                let mut out = Vec::new();
+                for p in parts {
+                    match p {
+                        ColumnValues::Vector { dim: d, data } => {
+                            dim = d;
+                            out.extend(data);
+                        }
+                        other => return Err(type_mismatch(other.logical_type(), lt)),
+                    }
+                }
+                ColumnValues::Vector { dim, data: out }
+            }
         })
     }
 
-    /// An empty column of the given logical type.
+    /// An empty column of the given logical type (vector dim 0 — set explicitly if known).
     pub fn empty(lt: LogicalType) -> Self {
         match lt {
             LogicalType::Bool => ColumnValues::Bool(Vec::new()),
@@ -154,7 +179,17 @@ impl ColumnValues {
             LogicalType::F32 => ColumnValues::F32(Vec::new()),
             LogicalType::F64 => ColumnValues::F64(Vec::new()),
             LogicalType::Utf8 => ColumnValues::Utf8(Vec::new()),
+            LogicalType::Vector => ColumnValues::Vector {
+                dim: 0,
+                data: Vec::new(),
+            },
             LogicalType::TimestampNanos => ColumnValues::TimestampNanos(Vec::new()),
         }
     }
+}
+
+fn type_mismatch(got: LogicalType, want: LogicalType) -> FormatError {
+    FormatError::Decode(format!(
+        "page type {got:?} does not match chunk type {want:?}"
+    ))
 }
