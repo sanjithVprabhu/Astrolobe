@@ -281,21 +281,25 @@ impl Hnsw {
             .collect()
     }
 
-    /// Estimate this index's unfiltered recall@`k` against brute force, sampling up to
+    /// Estimate this index's unfiltered recall@`k` at each `ef` in `ef_ladder`, sampling up to
     /// `sample` of its own vectors as queries and searching via the quantized path (the same
-    /// path the on-disk view uses). 1.0 means the ANN returns the exact top-k. The cost model
-    /// uses this to know how much post-filter recall to expect — it falls with dimensionality,
-    /// so at high dim the planner can prefer exact pre-filter instead. Requires `quantize()`.
-    pub fn measure_recall(&self, k: usize, ef_search: usize, sample: usize) -> f64 {
+    /// path the on-disk view uses). 1.0 means the ANN returns the exact top-k. Brute-force
+    /// truth is computed once per sampled query and reused across all `ef` values. The planner
+    /// stores this curve so it can pick the smallest `ef` that meets a recall target — or fall
+    /// back to exact pre-filter when no `ef` does (recall falls with dimensionality). Returns
+    /// `(ef, recall)` in ladder order. Requires `quantize()`.
+    pub fn measure_recall_curve(&self, k: usize, ef_ladder: &[usize], sample: usize) -> Vec<(usize, f64)> {
         let n = self.vectors.len();
-        if k == 0 || n <= k || self.quantizer.is_none() {
-            return 1.0;
+        if k == 0 || n <= k + 1 || self.quantizer.is_none() {
+            return ef_ladder.iter().map(|&ef| (ef, 1.0)).collect();
         }
         let metric = self.metric;
         let step = (n / sample.max(1)).max(1);
-        let (mut total, mut count) = (0.0f64, 0usize);
+        let mut sums = vec![0.0f64; ef_ladder.len()];
+        let mut count = 0usize;
         let mut i = 0;
         while i < n {
+            let qi = i as u32;
             let q = &self.vectors[i];
             let mut d: Vec<(f32, u32)> = self
                 .vectors
@@ -304,18 +308,35 @@ impl Hnsw {
                 .map(|(j, v)| (distance(metric, q, v), j as u32))
                 .collect();
             d.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
-            let truth: std::collections::HashSet<u32> = d.iter().take(k).map(|(_, j)| *j).collect();
-            let got = self.search_quantized(q, k, ef_search);
-            let hits = got.iter().filter(|(id, _)| truth.contains(id)).count();
-            total += hits as f64 / k as f64;
+            // Exclude the query's own point from the ground truth: a dataset point is a
+            // trivial self-match, which would inflate recall vs real out-of-sample queries.
+            let truth: std::collections::HashSet<u32> =
+                d.iter().map(|&(_, j)| j).filter(|&j| j != qi).take(k).collect();
+            for (li, &ef) in ef_ladder.iter().enumerate() {
+                // Fetch k+1 and drop self, so the self-slot doesn't crowd out a true neighbor.
+                let got = self.search_quantized(q, k + 1, ef);
+                let hits = got
+                    .iter()
+                    .filter(|(id, _)| *id != qi && truth.contains(id))
+                    .count();
+                sums[li] += hits as f64 / k as f64;
+            }
             count += 1;
             i += step;
         }
-        if count == 0 {
-            1.0
-        } else {
-            total / count as f64
-        }
+        ef_ladder
+            .iter()
+            .enumerate()
+            .map(|(li, &ef)| (ef, if count == 0 { 1.0 } else { sums[li] / count as f64 }))
+            .collect()
+    }
+
+    /// Recall@`k` at a single `ef` (convenience over [`Hnsw::measure_recall_curve`]).
+    pub fn measure_recall(&self, k: usize, ef_search: usize, sample: usize) -> f64 {
+        self.measure_recall_curve(k, &[ef_search], sample)
+            .first()
+            .map(|&(_, r)| r)
+            .unwrap_or(1.0)
     }
 
     /// Approximate `k` nearest neighbors using **8-bit quantized traversal** followed by

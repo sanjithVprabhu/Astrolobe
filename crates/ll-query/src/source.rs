@@ -24,8 +24,10 @@ const BM25_B: f32 = 0.75;
 /// A queryable source of rows, filtered to a snapshot LSN. `Sync` so the executor can
 /// fan distance work across threads.
 pub trait Source: Sync {
-    /// k nearest neighbors of `query` in vector column `col`, ascending by squared-L2.
-    fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)>;
+    /// k nearest neighbors of `query` in vector column `col`, ascending by squared-L2,
+    /// searching the index at breadth `ef` (the planner picks `ef` to hit a recall target;
+    /// exact sources like the memtable ignore it).
+    fn vector_search(&self, col: u32, query: &[f32], k: usize, ef: usize, snapshot: u64) -> Vec<(u64, f32)>;
     /// BM25 top-k for `query` over text column `col`, descending by score.
     fn text_search(&self, col: u32, query: &str, k: usize, snapshot: u64) -> Vec<(u64, f32)>;
     /// Global target ids of `src`'s edges in column `col` (empty if `src` isn't a live row
@@ -49,12 +51,13 @@ pub trait Source: Sync {
     /// newest-version-wins, so an updated/deleted row suppresses its stale copy elsewhere.
     fn version_at(&self, row_id: u64, snapshot: u64) -> Option<(u64, bool)>;
 
-    /// This source's measured unfiltered ANN recall@k for vector column `col`, if it serves
-    /// the column via an approximate index. `None` means exact (e.g. the memtable scans), so
-    /// the executor treats it as recall 1.0. The cost model uses the minimum across sources to
-    /// decide whether post-filter can meet the recall target or must fall back to pre-filter.
-    fn base_ann_recall(&self, _col: u32) -> Option<f64> {
-        None
+    /// This source's measured unfiltered recall@k as a function of search breadth `ef`, for
+    /// vector column `col` — `(ef, recall)` pairs in ascending `ef`. Empty means exact (e.g.
+    /// the memtable scans), which the executor treats as recall 1.0 at any `ef`. The planner
+    /// uses the per-`ef` minimum across sources to pick the smallest `ef` meeting the target,
+    /// or to fall back to exact pre-filter when none does.
+    fn ann_recall_curve(&self, _col: u32) -> Vec<(usize, f64)> {
+        Vec::new()
     }
 
     /// Rows satisfying all `preds` via a scalar index, in O(log N + matches), if every
@@ -70,7 +73,8 @@ pub trait Source: Sync {
 }
 
 impl Source for Memtable {
-    fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)> {
+    fn vector_search(&self, col: u32, query: &[f32], k: usize, _ef: usize, snapshot: u64) -> Vec<(u64, f32)> {
+        // The memtable scans every visible row — exact, so `ef` is irrelevant.
         let mut scored = Vec::new();
         for (id, row) in self.scan(snapshot) {
             if let Some(Value::Vector(v)) = row.get(&col) {

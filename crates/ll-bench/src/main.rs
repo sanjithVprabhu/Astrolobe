@@ -18,7 +18,7 @@ use ll_format::{
     read_file, write_file_with, Column, ColumnValues, FileMeta, MvccSummary, RawSection,
     SectionEncoding, SectionType, WriteOptions,
 };
-use ll_index::{serialize_hnsw, Hnsw, HnswParams};
+use ll_index::{encode_recall_curve, serialize_hnsw, Hnsw, HnswParams, RECALL_EF_LADDER};
 use ll_query::{execute, explain_plan, FileSource, PredOp, Query, Source, Value};
 
 const VEC: u32 = 1;
@@ -100,6 +100,7 @@ fn main() {
     let n: usize = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(10_000);
     let dim: usize = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(32);
     let q: usize = args.get(4).and_then(|s| s.parse().ok()).unwrap_or(50);
+    let m: usize = args.get(5).and_then(|s| s.parse().ok()).unwrap_or(16);
     fs::create_dir_all(&dir).unwrap();
 
     let base_path = dir.join("base.fvecs");
@@ -123,15 +124,15 @@ fn main() {
 
     // Build the LL index/file.
     let t = Instant::now();
-    let mut hnsw = Hnsw::new(dim, HnswParams::default());
+    let mut hnsw = Hnsw::new(dim, HnswParams { m, ..HnswParams::default() });
     for v in &base {
         hnsw.insert(v.clone());
     }
     hnsw.quantize();
     let offs: Vec<u32> = (0..n as u32).collect();
     let hnsw_bytes = serialize_hnsw(&hnsw, VEC, &offs);
-    // Measured unfiltered ANN recall@10 (at the query-path breadth) — feeds the cost model.
-    let ann_recall = hnsw.measure_recall(10, 640, 64);
+    // Measured unfiltered recall@10 across the ef ladder — feeds the recall-aware planner.
+    let recall_curve = hnsw.measure_recall_curve(10, RECALL_EF_LADDER, 64);
     let build_s = t.elapsed().as_secs_f64();
 
     let columns = vec![
@@ -151,7 +152,7 @@ fn main() {
     };
     let extra = [
         RawSection { kind: SectionType::Hnsw, column_id: VEC, encoding: SectionEncoding::Plain, bytes: hnsw_bytes },
-        RawSection { kind: SectionType::OptimizerStats, column_id: VEC, encoding: SectionEncoding::Plain, bytes: ann_recall.to_le_bytes().to_vec() },
+        RawSection { kind: SectionType::OptimizerStats, column_id: VEC, encoding: SectionEncoding::Plain, bytes: encode_recall_curve(&recall_curve) },
     ];
     let vss = dir.join("ll.vss");
     let tt: Vec<u64> = (0..n as u64).collect();
@@ -160,7 +161,9 @@ fn main() {
     let fs_src = FileSource::new(std::sync::Arc::new(file));
     let sources: &[&dyn Source] = &[&fs_src];
 
-    println!("\nmeasured unfiltered ANN recall@10 = {ann_recall:.3} (cost model falls back to exact pre-filter when this can't meet the 0.9 target)");
+    let curve_str: Vec<String> = recall_curve.iter().map(|(ef, r)| format!("ef{ef}={r:.3}")).collect();
+    println!("\nm={m}  measured unfiltered recall@10 curve: {}", curve_str.join("  "));
+    println!("(planner picks the smallest ef >= 0.9 target, else falls back to exact pre-filter)");
     println!("\n{:>6} {:>8}  {:<10} {:>8} {:>9}", "sel", "matched", "strategy", "recall", "ms/query");
     println!("{}", "-".repeat(48));
 

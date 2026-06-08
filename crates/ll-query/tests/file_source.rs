@@ -58,7 +58,7 @@ fn query_a_flushed_file_across_all_modalities() {
     let snap = u64::MAX - 1; // latest snapshot (u64::MAX is the reserved xmax = ∞ sentinel)
 
     // Vector: nearest to (4.5,0) is row 3 (5,0) then row 4 (3,0).
-    let v = src.vector_search(VEC, &[4.5, 0.0], 2, snap);
+    let v = src.vector_search(VEC, &[4.5, 0.0], 2, 128, snap);
     assert_eq!(v.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![3, 4]);
 
     // Text: "quick" appears in 1,2,4; row 2 twice → ranks first; row 3 absent.
@@ -81,6 +81,6 @@ fn query_a_flushed_file_across_all_modalities() {
     assert_eq!(src.scalar(4, SCORE, before4), None);
     assert_eq!(src.scalar(1, SCORE, before4), Some(Value::I64(100)));
     // ...and row 4 drops out of vector results at that snapshot (nearest becomes row 3 only among visible).
-    let v_old = src.vector_search(VEC, &[3.0, 0.0], 4, before4);
+    let v_old = src.vector_search(VEC, &[3.0, 0.0], 4, 128, before4);
     assert!(!v_old.iter().any(|(id, _)| *id == 4), "row 4 must be invisible before its write");
 }

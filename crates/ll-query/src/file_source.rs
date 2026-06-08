@@ -119,17 +119,17 @@ impl FileSource {
 }
 
 impl Source for FileSource {
-    fn vector_search(&self, col: u32, query: &[f32], k: usize, snapshot: u64) -> Vec<(u64, f32)> {
+    fn vector_search(&self, col: u32, query: &[f32], k: usize, ef: usize, snapshot: u64) -> Vec<(u64, f32)> {
         let Some(bytes) = self.file.section(SectionType::Hnsw, col) else {
             return Vec::new();
         };
         let Ok(view) = HnswView::parse(bytes) else {
             return Vec::new();
         };
-        // Generous candidate breadth: post-filter recall is bounded by the unfiltered ANN
-        // recall, which falls at higher dimensionality. ef = 8k (floor 128) keeps recall
-        // ≥ 0.94 at 128-d in the benchmark; raise the index's `m` for more at the cost of size.
-        let ef = (k * 8).max(128);
+        // Breadth has two drivers: the planner's recall-target ef (for base ANN quality), and
+        // the selectivity-driven over-fetch (k here is the post-fetch count; filtered queries
+        // must search ~8× wider so enough true matches survive the predicate). Use the larger.
+        let ef = ef.max(k * 8);
         let mut scored = Vec::new();
         for nb in view.search(query, ef) {
             let local = nb.local_offset;
@@ -262,10 +262,11 @@ impl Source for FileSource {
         Some((stamp, deleted))
     }
 
-    fn base_ann_recall(&self, col: u32) -> Option<f64> {
-        let bytes = self.file.section(SectionType::OptimizerStats, col)?;
-        let arr: [u8; 8] = bytes.get(0..8)?.try_into().ok()?;
-        Some(f64::from_le_bytes(arr))
+    fn ann_recall_curve(&self, col: u32) -> Vec<(usize, f64)> {
+        match self.file.section(SectionType::OptimizerStats, col) {
+            Some(bytes) => ll_index::decode_recall_curve(bytes),
+            None => Vec::new(),
+        }
     }
 }
 

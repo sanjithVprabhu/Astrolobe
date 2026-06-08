@@ -164,7 +164,7 @@ fn main() {
 
             // NAIVE: HNSW top-(K*10) then filter, take top-K (what a vector DB + WHERE does)
             let start = Instant::now();
-            let cands = fs.vector_search(VEC, qv, K * 10, SNAP);
+            let cands = fs.vector_search(VEC, qv, K * 10, 640, SNAP);
             let naive: Vec<u64> = cands
                 .into_iter()
                 .filter(|(id, _)| pred(*id as usize))

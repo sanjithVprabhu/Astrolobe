@@ -13,7 +13,7 @@ use ll_format::{
     SectionType, WriteOptions,
 };
 use ll_graph::{serialize_edge_index, EdgeIndex};
-use ll_index::{serialize_hnsw, Hnsw, HnswParams};
+use ll_index::{encode_recall_curve, serialize_hnsw, Hnsw, HnswParams, RECALL_EF_LADDER};
 use ll_text::{serialize_text_index, InvertedIndex};
 use ll_wal::{RecordType, Wal};
 
@@ -24,11 +24,10 @@ use crate::value::Value;
 /// Reserved system column id holding each row's `xmin` (creation LSN) in a flushed file.
 pub const SYS_XMIN_COL: u32 = u32::MAX;
 
-/// Parameters for the flush-time ANN recall probe (k / ef / sample count). `ef` matches the
-/// breadth a filtered post-filter query uses (it over-fetches ~k*8 candidates, each searched
-/// at ef = 8×), so the measured recall reflects what those queries actually achieve.
+/// Flush-time ANN recall probe: recall@`RECALL_PROBE_K` is measured across `RECALL_EF_LADDER`
+/// over `RECALL_SAMPLE` sampled queries, and the curve is stored so the planner can pick an
+/// `ef` that meets the target (or fall back to exact pre-filter).
 const RECALL_PROBE_K: usize = 10;
-const RECALL_PROBE_EF: usize = 640;
 const RECALL_SAMPLE: usize = 64;
 /// Reserved system column id holding each row's `xmax` (deletion LSN, or `u64::MAX` if
 /// live). A flushed tombstone has `xmax == xmin`, so it is visible-but-deleted at any
@@ -227,11 +226,11 @@ fn build_index_sections(entries: &[(u64, Option<&Row>)]) -> Vec<RawSection> {
                     }
                 }
                 idx.quantize();
-                // Measure the index's unfiltered recall@k (at the query-path ef floor) so the
-                // cost model knows how much post-filter recall to expect for this column.
-                let recall = idx.measure_recall(RECALL_PROBE_K, RECALL_PROBE_EF, RECALL_SAMPLE);
+                // Measure the index's unfiltered recall@k across the ef ladder so the planner
+                // can pick an ef that meets the target — or fall back to exact pre-filter.
+                let curve = idx.measure_recall_curve(RECALL_PROBE_K, RECALL_EF_LADDER, RECALL_SAMPLE);
                 extra.push(section(SectionType::Hnsw, cid, serialize_hnsw(&idx, cid, &local_offsets)));
-                extra.push(section(SectionType::OptimizerStats, cid, recall.to_le_bytes().to_vec()));
+                extra.push(section(SectionType::OptimizerStats, cid, encode_recall_curve(&curve)));
             }
             Some(Value::Utf8(_)) => {
                 let docs: Vec<Option<&str>> = entries

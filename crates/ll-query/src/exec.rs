@@ -112,23 +112,22 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
     let mut ranked_lists: Vec<Vec<u64>> = Vec::new();
 
     if let Some((col, query)) = &q.vector {
-        // Cost-model decides pre/post-filter when there are scalar predicates.
-        let (strategy, matching, sel, total) =
-            choose_vector_strategy(sources, *col, &q.filters, q.k, fetch, snapshot);
-        let ranked = match strategy {
+        // Cost model picks the strategy and (for post-filter) the search breadth `ef`.
+        let plan = choose_vector_strategy(sources, *col, &q.filters, q.k, fetch, snapshot);
+        let ranked = match plan.strategy {
             Strategy::PostFilter => {
                 // Over-fetch ~k/selectivity so enough matches survive the filter (a fixed
                 // k*4 under-fetches at moderate selectivity → recall loss).
                 let pf = if q.filters.is_empty() {
                     fetch
                 } else {
-                    post_fetch(q.k, sel, total)
+                    post_fetch(q.k, plan.sel, plan.total)
                 };
-                postfilter_vector(sources, *col, query, pf, snapshot)
+                postfilter_vector(sources, *col, query, pf, plan.ef, snapshot)
             }
             // PreFilter → exact distance over the matching rows. (`choose` only ever returns
             // pre/post-filter; any other variant falls through to this exact, recall-safe path.)
-            _ => prefilter_vector(sources, *col, query, matching.as_deref().unwrap_or(&[]), snapshot),
+            _ => prefilter_vector(sources, *col, query, plan.matching.as_deref().unwrap_or(&[]), snapshot),
         };
         ranked_lists.push(ranked);
     }
@@ -210,11 +209,64 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
     out
 }
 
-/// Choose the filtered-vector strategy via the cost model. With no scalar predicates,
-/// plain post-filter (ANN). Otherwise estimate selectivity (exact scan in v0; a stored
-/// histogram avoids the scan in production) and let `ll-cost` pick. Returns the strategy
-/// and, when pre-filtering, the matching row set (computed once, reused).
-#[allow(clippy::type_complexity)]
+/// Recall target the planner holds the chosen strategy to.
+const RECALL_TARGET: f64 = 0.9;
+/// Safety discount on the measured recall curve. The probe uses dataset points as queries
+/// (on-manifold, so easier than real out-of-sample queries) and is unfiltered, both of which
+/// make it optimistic; subtracting this margin before testing the target keeps the *actual*
+/// query recall at or above target rather than leaking just under it.
+const RECALL_MARGIN: f64 = 0.05;
+/// Search breadth used when no ANN recall curve is available (exact sources only).
+const DEFAULT_EF: usize = 640;
+
+/// The chosen filtered-vector plan: which strategy, the search breadth `ef` (post-filter),
+/// the matching rows (pre-filter only), and the estimated selectivity/total.
+struct VectorPlan {
+    strategy: Strategy,
+    ef: usize,
+    ann_recall: f64,
+    matching: Option<Vec<u64>>,
+    sel: f64,
+    total: usize,
+}
+
+/// The smallest `ef` on the column's combined recall curve (per-`ef` minimum across the
+/// sources serving it) whose recall meets `RECALL_TARGET`, with that recall. Falls back to the
+/// largest-`ef` point (best effort) when none meets the target, or `(DEFAULT_EF, 1.0)` when no
+/// source has a curve (all exact). "Search harder before giving up; give up to exact only when
+/// even the widest search can't deliver."
+fn pick_ef(sources: &[&dyn Source], col: u32) -> Option<(usize, f64)> {
+    let curves: Vec<Vec<(usize, f64)>> = sources
+        .iter()
+        .map(|s| s.ann_recall_curve(col))
+        .filter(|c| !c.is_empty())
+        .collect();
+    let first = curves.first()?; // None => all sources exact (e.g. memtable-only)
+    // Curves share the ef ladder; combine by per-position minimum recall, then discount by the
+    // safety margin (the probe is optimistic). The returned recall is this effective value.
+    let combined: Vec<(usize, f64)> = first
+        .iter()
+        .enumerate()
+        .map(|(i, &(ef, _))| {
+            let r = curves
+                .iter()
+                .map(|c| c.get(i).map(|&(_, r)| r).unwrap_or(1.0))
+                .fold(1.0f64, f64::min);
+            (ef, (r - RECALL_MARGIN).clamp(0.0, 1.0))
+        })
+        .collect();
+    combined
+        .iter()
+        .find(|&&(_, r)| r >= RECALL_TARGET)
+        .copied()
+        .or_else(|| combined.last().copied())
+}
+
+/// Choose the filtered-vector strategy via the cost model. With no scalar predicates, plain
+/// post-filter (ANN) at the adaptively-chosen `ef`. Otherwise estimate selectivity from a
+/// bounded sample and let `ll-cost` weigh post-filter (at the smallest `ef` meeting the recall
+/// target) against exact pre-filter, falling back to pre-filter when the ANN can't meet the
+/// target or post-filter is simply pricier.
 fn choose_vector_strategy(
     sources: &[&dyn Source],
     col: u32,
@@ -222,38 +274,34 @@ fn choose_vector_strategy(
     k: usize,
     fetch: usize,
     snapshot: u64,
-) -> (Strategy, Option<Vec<u64>>, f64, usize) {
+) -> VectorPlan {
+    // Smallest ef meeting the recall target (or best effort), per the measured curve. `None`
+    // means all sources are exact (memtable-only): recall 1.0, and the ANN cost stays the
+    // original `fetch`-based estimate rather than scaling with a (meaningless) chosen ef.
+    let (ef, ann_recall, cost_ef) = match pick_ef(sources, col) {
+        Some((ef, r)) => (ef, r, ef),
+        None => (DEFAULT_EF, 1.0, fetch),
+    };
+
     if filters.is_empty() {
-        return (Strategy::PostFilter, None, 1.0, 0);
+        // Pure ANN top-k: no pre-filter alternative exists, search at the chosen ef.
+        return VectorPlan { strategy: Strategy::PostFilter, ef, ann_recall, matching: None, sel: 1.0, total: 0 };
     }
-    // Estimate selectivity from a bounded sample (not a full scan) — wrong estimates only
-    // affect which strategy is chosen, never recall (pre-filter is exact, post over-fetches).
     let (sel, total) = estimate_selectivity(sources, filters, snapshot);
-    let base = (fetch as f64) * (total.max(2) as f64).log2();
-    // Post-filter recall is capped by the weakest ANN index serving this column (exact
-    // sources contribute no cap). If that cap can't meet the target, the model picks the
-    // exact pre-filter instead — so recall holds even as ANN degrades with dimensionality.
-    let base_ann_recall = sources
-        .iter()
-        .filter_map(|s| s.base_ann_recall(col))
-        .fold(1.0f64, f64::min);
-    let strat = choose(
+    // Post-filter's cost reflects the chosen ef (wider search = more work); its recall is the
+    // measured recall at that ef. If that recall can't meet the target the model excludes
+    // post-filter and falls back to exact pre-filter — so recall holds as ANN degrades with dim.
+    let hnsw_base_evals = (cost_ef as f64) * (total.max(2) as f64).log2();
+    let strategy = choose(
         sel,
-        &VecCostParams {
-            n: total,
-            k,
-            ef: fetch,
-            hnsw_base_evals: base,
-            base_ann_recall,
-        },
-        0.9,
+        &VecCostParams { n: total, k, ef: fetch, hnsw_base_evals, base_ann_recall: ann_recall },
+        RECALL_TARGET,
     );
-    match strat {
-        // Post-filter doesn't need the match set, so skip the full scan entirely.
-        Strategy::PostFilter => (strat, None, sel, total),
-        // Pre-filter needs the actual matching rows; scan now.
-        _ => (strat, Some(matching_rows(sources, filters, snapshot)), sel, total),
-    }
+    let matching = match strategy {
+        Strategy::PostFilter => None, // doesn't need the match set — skip the scan
+        _ => Some(matching_rows(sources, filters, snapshot)),
+    };
+    VectorPlan { strategy, ef, ann_recall, matching, sel, total }
 }
 
 /// Estimate predicate selectivity by sampling up to `SAMPLE` rows per source. Returns
@@ -318,17 +366,19 @@ fn matching_rows(sources: &[&dyn Source], filters: &[Predicate], snapshot: u64) 
     set.into_iter().collect()
 }
 
-/// Post-filter: ANN candidates from every source, merged by row_id (keep-min distance).
+/// Post-filter: ANN candidates from every source (searched at breadth `ef`), merged by row_id
+/// (keep-min distance).
 fn postfilter_vector(
     sources: &[&dyn Source],
     col: u32,
     query: &[f32],
     fetch: usize,
+    ef: usize,
     snapshot: u64,
 ) -> Vec<u64> {
     let mut best: HashMap<u64, f32> = HashMap::new();
     for (i, s) in sources.iter().enumerate() {
-        for (id, dist) in s.vector_search(col, query, fetch, snapshot) {
+        for (id, dist) in s.vector_search(col, query, fetch, ef, snapshot) {
             // Keep a hit only from the source holding the row's newest version, so a stale
             // vector in an older segment can't outrank the row's current version.
             if resolve(sources, id, snapshot) != Some((i, false)) {
@@ -378,16 +428,26 @@ fn prefilter_vector(
     scored.into_iter().map(|(id, _)| id).collect()
 }
 
-/// A plan description including the cost-model-chosen vector strategy (for EXPLAIN).
+/// A plan description including the cost-model-chosen vector strategy, the measured ANN recall
+/// at the chosen `ef`, and why that strategy was picked (for EXPLAIN).
 pub fn explain_plan(sources: &[&dyn Source], q: &Query, snapshot: u64) -> String {
     let mut s = q.explain(sources.len());
     if let Some((col, _)) = &q.vector {
-        if !q.filters.is_empty() {
-            let fetch = q.k.max(1) * 4;
-            let (strat, _, _, _) =
-                choose_vector_strategy(sources, *col, &q.filters, q.k, fetch, snapshot);
-            s.push_str(&format!(" [vector strategy: {strat:?}]"));
-        }
+        let fetch = q.k.max(1) * 4;
+        let plan = choose_vector_strategy(sources, *col, &q.filters, q.k, fetch, snapshot);
+        let reason = match plan.strategy {
+            Strategy::PostFilter if plan.ann_recall >= RECALL_TARGET => {
+                format!("ANN recall {:.3} >= target {RECALL_TARGET} at ef {}", plan.ann_recall, plan.ef)
+            }
+            _ if !q.filters.is_empty() && plan.ann_recall < RECALL_TARGET => {
+                format!(
+                    "ANN recall {:.3} < target {RECALL_TARGET} even at ef {} -> exact pre-filter",
+                    plan.ann_recall, plan.ef
+                )
+            }
+            _ => format!("est. selectivity {:.3} favors exact pre-filter", plan.sel),
+        };
+        s.push_str(&format!(" [vector: {:?}; {reason}]", plan.strategy));
     }
     s
 }

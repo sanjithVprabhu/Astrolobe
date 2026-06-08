@@ -22,7 +22,7 @@ fn vector_search_sees_recent_writes_and_mvcc() {
     put(&mut m, 3, 3, |r| { r.insert(VEC, Value::Vector(vec![5.0, 0.0])); });
 
     // Nearest to (4.5, 0) is row 3 (at 5,0), then row 1 (0,0).
-    let res = m.vector_search(VEC, &[4.5, 0.0], 2, m.snapshot_lsn());
+    let res = m.vector_search(VEC, &[4.5, 0.0], 2, 64, m.snapshot_lsn());
     assert_eq!(res.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![3, 1]);
 
     // Snapshot just before the update (sees rows at their first versions).
@@ -30,11 +30,11 @@ fn vector_search_sees_recent_writes_and_mvcc() {
 
     // Update row 3's vector to be far away; nearest becomes row 1.
     put(&mut m, 3, 4, |r| { r.insert(VEC, Value::Vector(vec![99.0, 0.0])); });
-    let res = m.vector_search(VEC, &[4.5, 0.0], 1, m.snapshot_lsn());
+    let res = m.vector_search(VEC, &[4.5, 0.0], 1, 64, m.snapshot_lsn());
     assert_eq!(res[0].0, 1);
 
     // The earlier snapshot still sees the old vector (row 3 nearest).
-    let res_old = m.vector_search(VEC, &[4.5, 0.0], 1, snap_old);
+    let res_old = m.vector_search(VEC, &[4.5, 0.0], 1, 64, snap_old);
     assert_eq!(res_old[0].0, 3);
 }
 

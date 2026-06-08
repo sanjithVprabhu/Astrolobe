@@ -173,26 +173,34 @@ The differentiator, quantified: **filtered vector search stays correct at every 
 because the cost model picks the right strategy, while the naive approach collapses to ~5%
 recall when the filter is selective.
 
-**Recall-aware planning.** Post-filter (ANN) recall is bounded by the index's *unfiltered*
-recall, which falls with dimensionality — at high dim ANN simply can't return the true top-k.
-So at flush LL **measures** each vector index's unfiltered recall@k and stores it; the cost
-model then only chooses post-filter when that measured recall meets the target, and otherwise
-falls back to **exact pre-filter**. The result: recall never silently drops below the target —
-it's traded for latency (an exact scan of the matching rows) instead. On
-`cargo run --release -p ll-bench` (50k rows, k=10, target 0.9):
+**Recall-aware, adaptive planning.** Post-filter (ANN) recall is bounded by the index's
+*unfiltered* recall, which falls with dimensionality — at high dim ANN simply can't return the
+true top-k. So at flush LL **measures a recall@k-vs-`ef` curve** for each vector index (probed
+across `ef ∈ {128…2560}`, self-excluded, then discounted by a safety margin for out-of-sample
+queries) and stores it in the OptimizerStats section. The planner then, per query:
 
-| dataset | measured ANN recall | strategy | query recall |
-|---|---|---|---|
-| 50k×32  | ~1.00 | post-filter at high sel, pre-filter at low | **1.000** all selectivities |
-| 50k×128 | ~0.97 | post-filter at high sel (~3–5ms), pre-filter at low | **0.94–1.00** |
-| 50k×384 | ~0.89 | exact pre-filter everywhere (~0.4–37ms) | **1.000** all selectivities |
-| 50k×768 | ~0.63 | exact pre-filter everywhere | **1.000** all selectivities |
+1. picks the **smallest `ef`** whose measured recall meets the target — *search harder* before
+   giving up;
+2. weighs that post-filter cost against an **exact pre-filter** (a true-distance scan of the
+   matching rows, always recall 1.0) and takes the cheaper;
+3. falls back to exact pre-filter when **no `ef`** can meet the target.
 
-Pre-filter is exact (recall 1.0) at every dimension; where ANN is strong enough (≤128-d here)
-the planner uses the faster post-filter at high selectivity, and where it isn't it stays exact.
-Raising the index's `m` lifts the ANN recall (and so the post-filter envelope) at the cost of
-index size. Other perf: distance kernels (f32 + 8-bit) are **SIMD** (AVX2+FMA, scalar
-fallback); selectivity is estimated by **sampling**; a **sorted scalar index** makes pre-filter
+So recall never silently drops below target — it's traded for latency instead — and EXPLAIN
+shows the chosen strategy, the `ef`, and why. On `cargo run --release -p ll-bench` (50k, k=10,
+target 0.9):
+
+| dataset | strategy | query recall |
+|---|---|---|
+| 50k×32  (m=16) | post-filter at high sel, pre-filter at low | **1.000** all selectivities |
+| 50k×128 (m=16) | post-filter @ef≈640 at high sel (~3–5ms), pre-filter at low | **0.94–1.00** |
+| 50k×384 (m=16) | exact pre-filter; post-filter only where a wide `ef` still wins | **0.97–1.00** |
+| 50k×384 (m=32) | post-filter @ef≈640 viable at high sel | **0.94–1.00** |
+| 50k×768 (m=16) | exact pre-filter everywhere (ANN can't meet target) | **1.000** all selectivities |
+
+Raising the index's `m` lifts the whole recall curve (e.g. 384-d crosses the target at ef≈640
+instead of needing near-exact), widening the fast post-filter envelope at the cost of index
+size. Other perf: distance kernels (f32 + 8-bit) are **SIMD** (AVX2+FMA, scalar fallback);
+selectivity is estimated by **sampling**; a **sorted scalar index** makes pre-filter
 O(log N + matches) on segments; sources are `Sync` so concurrent queries scale across cores
 (~4–6× on 12 threads); the `Database` keeps flushed segments resident as `FileSource`s.
 Remaining: per-query sampling still allocates, and HNSW build is single-threaded — neither
