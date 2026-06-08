@@ -44,14 +44,14 @@ def main():
     client.create_payload_index(COLLECTION, "cat", field_schema=models.PayloadSchemaType.INTEGER)
 
     def search(q, thr, k):
-        res = client.search(
-            COLLECTION,
-            query_vector=q.tolist(),
+        res = client.query_points(
+            collection_name=COLLECTION,
+            query=q.tolist(),
             query_filter=models.Filter(
                 must=[models.FieldCondition(key="cat", range=models.Range(lt=float(thr)))]
             ),
             limit=int(k),
-        )
+        ).points
         return [p.id for p in res]
 
     rows = evaluate(base, queries, attr, search)

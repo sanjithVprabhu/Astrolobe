@@ -90,3 +90,29 @@ python bench/compare.py ./benchdata
   stored `ll-cost` histogram (built & tested) would remove even the sample in production.
 - The point of this harness is **recall under filtering** (correctness), where LL's design
   wins; treat single-query latency as directional until further optimization lands.
+
+## Recorded result (50k×128, k=10, defaults)
+
+Run on this repo's harness — pgvector 0.8.2/pg16 and Qdrant (latest) in Docker, all
+out-of-the-box search params:
+
+| selectivity | LL recall | pgvector recall | Qdrant recall |
+|---|---|---|---|
+| 0.005 | 1.000 | 1.000 | 1.000 |
+| 0.02  | 1.000 | 0.077 | 1.000 |
+| 0.05  | 1.000 | 0.201 | 1.000 |
+| 0.10  | 1.000 | 0.285 | 1.000 |
+| 0.25  | 0.977 | 0.323 | 1.000 |
+| 0.50  | 0.939 | 0.352 | 1.000 |
+| 1.00  | 0.964 | 0.403 | 1.000 |
+
+- **pgvector** collapses under filtering (post-filter ANN); its 0.8 `hnsw.iterative_scan`
+  (off by default) would help. **Qdrant** (filterable-HNSW) holds 1.0; **LL** matches it except
+  at high selectivity where its post-filter is approximate (a higher index `m` closes that).
+- **Latency** is intentionally not tabulated as a headline: LL runs in-process while pgvector
+  and Qdrant answer over their client protocols (SQL / HTTP + serialization), so the numbers
+  aren't comparable. Recall is system-intrinsic and is the comparison that matters.
+
+Reproduce: `cargo run --release -p ll-bench -- ./cmpdata 50000 128 100 16`, start the two
+containers (commands at the top of `pgvector_bench.py` / `qdrant_bench.py`), run both Python
+runners against `./cmpdata`, then `python3 compare.py ./cmpdata`.

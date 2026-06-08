@@ -220,13 +220,41 @@ planner uses fast post-filter where the ANN can meet it and exact pre-filter oth
   per-segment ANN results by global row id; recall 0.99–1.0 (smaller per-segment HNSWs recall
   better), validating cross-segment search under load.
 
-### Head-to-head harness (`bench/`)
+### Head-to-head vs pgvector and Qdrant
 
-A shared-dataset, common-schema harness compares LL against other vector DBs on filtered
+A shared-dataset, common-schema harness compares LL against real vector DBs on filtered
 search. LL's runner (`cargo run --release -p ll-bench`) generates the dataset and writes
-`results/ll.json`; `bench/pgvector_bench.py` and `bench/qdrant_bench.py` read the *same*
-dataset and emit the same schema; `bench/compare.py` prints them side by side. See
-[bench/BENCHMARKS.md](bench/BENCHMARKS.md) for methodology and run instructions.
+`results/ll.json`; `bench/pgvector_bench.py` and `bench/qdrant_bench.py` load the *same*
+dataset into containers and emit the same schema; `bench/compare.py` prints them side by side.
+See [bench/BENCHMARKS.md](bench/BENCHMARKS.md) for methodology.
+
+Result (50k×128, k=10, each system out-of-the-box; pgvector 0.8.2/pg16, Qdrant latest):
+
+```
+RECALL@k          ll    pgvector      qdrant
+  sel 0.005    1.000       1.000       1.000
+  sel 0.02     1.000       0.077       1.000
+  sel 0.05     1.000       0.201       1.000
+  sel 0.10     1.000       0.285       1.000
+  sel 0.25     0.977       0.323       1.000
+  sel 0.50     0.939       0.352       1.000
+  sel 1.00     0.964       0.403       1.000
+```
+
+- **vs pgvector** — the thesis, confirmed: its default filtered query (`WHERE cat<t ORDER BY
+  emb <-> q`) post-filters and **collapses** (recall 0.08–0.40 across the moderate range, the
+  classic "ANN-then-filter" failure). LL stays at 0.94–1.0 because the cost model pre-filters
+  when the predicate is selective. (pgvector 0.8's `hnsw.iterative_scan` mitigates this but is
+  off by default — these are out-of-the-box numbers.)
+- **vs Qdrant** — Qdrant's filterable-HNSW holds recall 1.0; LL matches it at low/mid
+  selectivity and is within ~0.05 at high selectivity (where LL's post-filter is approximate —
+  a higher index `m` closes the gap). So LL is **competitive with a best-in-class purpose-built
+  vector DB on filtered recall**, at v0, single-node, zero dependencies.
+
+**Latency is not directly comparable** and is omitted from the headline: LL is measured
+in-process (no wire protocol yet), while pgvector and Qdrant answer over their client
+protocols (SQL / HTTP + serialization). Recall is system-intrinsic and *is* comparable — it's
+the point. All three use default search parameters; each can be tuned further.
 
 ## Build
 
