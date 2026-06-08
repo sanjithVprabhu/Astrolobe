@@ -127,7 +127,7 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
             }
             // PreFilter → exact distance over the matching rows. (`choose` only ever returns
             // pre/post-filter; any other variant falls through to this exact, recall-safe path.)
-            _ => prefilter_vector(sources, *col, query, plan.matching.as_deref().unwrap_or(&[]), snapshot),
+            _ => prefilter_vector(sources, *col, query, plan.matching.as_deref().unwrap_or(&[]), fetch, snapshot),
         };
         ranked_lists.push(ranked);
     }
@@ -398,31 +398,53 @@ fn postfilter_vector(
     v.into_iter().map(|(id, _)| id).collect()
 }
 
-/// Pre-filter: exact distance over the (already-filtered) matching rows. Recall is exact.
-/// Kept single-threaded: pre-filter is chosen at low selectivity (small match sets), so
-/// thread-spawn overhead would exceed the gain. Cross-query parallelism (a thread pool of
-/// concurrent queries — `Source: Sync` enables it) is the right axis for throughput.
+/// Minimum matching-row count above which the exact pre-filter scan is parallelized. Below
+/// it (the low-selectivity case) thread-spawn overhead would exceed the gain — and the
+/// concurrent-query throughput path is the right axis there. Above it (high selectivity, or
+/// the high-dimension exact fallback) the scan dominates and splitting it across cores pays.
+const PREFILTER_PAR_MIN: usize = 8192;
+
+/// Exact distance of one matching row, read from its authoritative source (skips
+/// superseded/deleted rows and dimension mismatches).
+fn score_row(sources: &[&dyn Source], col: u32, query: &[f32], id: u64, snapshot: u64) -> Option<(u64, f32)> {
+    let (src, deleted) = resolve(sources, id, snapshot)?;
+    if deleted {
+        return None;
+    }
+    let v = sources[src].vector(col, id, snapshot)?;
+    (v.len() == query.len()).then(|| (id, l2_sq(query, &v)))
+}
+
+/// Pre-filter: exact distance over the (already-filtered) matching rows — recall is exact.
+/// Parallelized across cores for large match sets (`Source: Sync` makes the shared read safe);
+/// serial below the threshold where thread overhead would dominate. Returns the `limit`
+/// nearest (enough for fusion + top-k) via a partial select, avoiding a full sort of every
+/// match — at high selectivity the match set can be the whole table.
 fn prefilter_vector(
     sources: &[&dyn Source],
     col: u32,
     query: &[f32],
     matching: &[u64],
+    limit: usize,
     snapshot: u64,
 ) -> Vec<u64> {
-    let mut scored: Vec<(u64, f32)> = Vec::with_capacity(matching.len());
-    for &id in matching {
-        // Read the vector from the row's authoritative source; skip superseded/deleted rows.
-        let Some((src, deleted)) = resolve(sources, id, snapshot) else {
-            continue;
-        };
-        if deleted {
-            continue;
-        }
-        if let Some(v) = sources[src].vector(col, id, snapshot) {
-            if v.len() == query.len() {
-                scored.push((id, l2_sq(query, &v)));
-            }
-        }
+    let nthreads = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let mut scored: Vec<(u64, f32)> = if matching.len() >= PREFILTER_PAR_MIN && nthreads > 1 {
+        let chunk = matching.len().div_ceil(nthreads);
+        std::thread::scope(|sc| {
+            let handles: Vec<_> = matching
+                .chunks(chunk)
+                .map(|ch| sc.spawn(move || ch.iter().filter_map(|&id| score_row(sources, col, query, id, snapshot)).collect::<Vec<_>>()))
+                .collect();
+            handles.into_iter().flat_map(|h| h.join().unwrap()).collect()
+        })
+    } else {
+        matching.iter().filter_map(|&id| score_row(sources, col, query, id, snapshot)).collect()
+    };
+    // Only the nearest `limit` matter downstream; partial-select instead of fully sorting.
+    if scored.len() > limit {
+        scored.select_nth_unstable_by(limit, |a, b| a.1.total_cmp(&b.1));
+        scored.truncate(limit);
     }
     scored.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
     scored.into_iter().map(|(id, _)| id).collect()
