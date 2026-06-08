@@ -206,6 +206,20 @@ O(log N + matches) on segments; sources are `Sync` so concurrent queries scale a
 Remaining: per-query sampling still allocates, and HNSW build is single-threaded — neither
 affects recall.
 
+### Realism sweep
+
+`ll-bench <dir> <n> <dim> <queries> <m> [corr] [segments]` exercises the planner across the
+axes that matter. Across all of them, **query recall never drops below the 0.9 target** — the
+planner uses fast post-filter where the ANN can meet it and exact pre-filter otherwise:
+
+- **Scale** 100k×128 — post-filter @ef1280, recall 0.93–1.0.
+- **Dimension** 50k×1536 — ANN can't meet target at any `ef`, so exact pre-filter everywhere, recall 1.0.
+- **Correlated filter** (`corr`: the predicate selects a spatial slab, not a random subset) —
+  recall 0.94–1.0; the adaptive `ef` + over-fetch absorb the correlation.
+- **Multiple segments** (`segments N`: data split across N `.vss` files) — the executor merges
+  per-segment ANN results by global row id; recall 0.99–1.0 (smaller per-segment HNSWs recall
+  better), validating cross-segment search under load.
+
 ### Head-to-head harness (`bench/`)
 
 A shared-dataset, common-schema harness compares LL against other vector DBs on filtered
