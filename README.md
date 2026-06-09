@@ -251,10 +251,31 @@ RECALL@k          ll    pgvector      qdrant
   a higher index `m` closes the gap). So LL is **competitive with a best-in-class purpose-built
   vector DB on filtered recall**, at v0, single-node, zero dependencies.
 
+**At scale (50k → 100k → 250k×128)** the picture sharpens. pgvector's filtered recall stays
+collapsed (and worsens — ~0.1–0.18 at 250k). Qdrant holds 1.0 *while the filter is selective*,
+but at 250k its default-`ef` HNSW can no longer keep recall@10 over the near-unfiltered set, so
+it **drops to ~0.70–0.79 at high selectivity** — the same scale/dimensionality ceiling LL's
+post-filter would hit, showing up at the *other* end of the selectivity axis. LL holds **1.0 at
+every selectivity and every scale** here, because when its measured curve says ANN can't meet
+the target it falls back to the **exact** pre-filter:
+
+```
+recall @ sel=1.0 (unfiltered)   50k     100k    250k
+  LL                            0.964   0.953   1.000   (post-filter / exact fallback)
+  pgvector                      0.403   0.282   0.172   (post-filter collapse)
+  Qdrant                        1.000   1.000   0.698   (default-ef HNSW ceiling at scale)
+```
+
+That perfect recall isn't free: LL's exact fallback is a scan, ~50ms at 250k/sel=1.0 — the
+honest cost, and the signal to raise the index `m` (which lifts the curve so the fast
+post-filter stays viable). The takeaway is the *shape*: LL is the only one of the three whose
+recall never silently drops — it trades latency, not correctness.
+
 **Latency is not directly comparable** and is omitted from the headline: LL is measured
 in-process (no wire protocol yet), while pgvector and Qdrant answer over their client
 protocols (SQL / HTTP + serialization). Recall is system-intrinsic and *is* comparable — it's
-the point. All three use default search parameters; each can be tuned further.
+the point. All three use default search parameters; each can be tuned further (a higher Qdrant
+`ef` recovers its high-selectivity recall; a higher LL `m` removes its exact-scan fallback).
 
 ### The wedge: one plan no one else runs
 

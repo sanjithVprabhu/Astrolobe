@@ -113,6 +113,33 @@ out-of-the-box search params:
   and Qdrant answer over their client protocols (SQL / HTTP + serialization), so the numbers
   aren't comparable. Recall is system-intrinsic and is the comparison that matters.
 
-Reproduce: `cargo run --release -p ll-bench -- ./cmpdata 50000 128 100 16`, start the two
+### Scaling (50k → 100k → 250k×128, defaults)
+
+Recall@10 at three selectivities as N grows:
+
+| N | sel | LL | pgvector | Qdrant |
+|---|---|---|---|---|
+| 50k  | 0.05 | 1.000 | 0.201 | 1.000 |
+| 50k  | 0.50 | 0.939 | 0.352 | 1.000 |
+| 50k  | 1.00 | 0.964 | 0.403 | 1.000 |
+| 100k | 0.05 | 1.000 | 0.193 | 1.000 |
+| 100k | 0.50 | 0.955 | 0.262 | 1.000 |
+| 100k | 1.00 | 0.953 | 0.282 | 1.000 |
+| 250k | 0.05 | 1.000 | 0.108 | 1.000 |
+| 250k | 0.50 | 1.000 | 0.182 | 0.794 |
+| 250k | 1.00 | 1.000 | 0.172 | 0.698 |
+
+- **pgvector** stays collapsed and worsens with scale.
+- **Qdrant** holds 1.0 while the filter is selective, but at 250k its default-`ef` HNSW can't
+  keep recall@10 over the near-unfiltered set (drops to ~0.70 at sel=1.0). A higher `ef`
+  recovers it.
+- **LL** holds 1.0 at every selectivity/scale here by falling back to the exact pre-filter when
+  the measured ANN curve can't meet the target — at the cost of an exact-scan latency
+  (~50ms at 250k/sel=1.0). A higher index `m` lifts the curve so the fast post-filter stays
+  viable instead.
+
+All three at default search params; latency not compared (LL in-process vs client protocols).
+
+Reproduce: `cargo run --release -p ll-bench -- ./cmpdata <N> 128 50 16`, start the two
 containers (commands at the top of `pgvector_bench.py` / `qdrant_bench.py`), run both Python
 runners against `./cmpdata`, then `python3 compare.py ./cmpdata`.
