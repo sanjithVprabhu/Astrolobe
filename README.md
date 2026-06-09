@@ -256,6 +256,28 @@ in-process (no wire protocol yet), while pgvector and Qdrant answer over their c
 protocols (SQL / HTTP + serialization). Recall is system-intrinsic and *is* comparable — it's
 the point. All three use default search parameters; each can be tuned further.
 
+### The wedge: one plan no one else runs
+
+Vector-filter recall is where LL *ties* the best (Qdrant). The reason LL exists is the query
+those systems **can't** answer in one plan. `cargo run --release -p ll-query --example wedge`
+runs a single [`HybridQuery`] that fuses **all four modalities at once** — vector + BM25 text +
+graph reachability + a scalar filter — and spans the persisted segment *and* the in-memory
+memtable, so brand-new un-flushed rows participate with no reindex:
+
+```
+EXPLAIN: HybridRank[RRF k=60] over [VectorSearch, TextMatch] filter[year] PathReachable(cites, depth 2) across 2 sources
+"of the papers my just-submitted preprint cites (transitively), which are about 'diffusion',
+ near my topic vector, and published since 2020?"  → fused top-k across memtable + segment
+```
+
+The graph traversal crosses the memtable→segment boundary (the new preprint cites both a
+persisted paper and another just-inserted one); the result mixes persisted and
+read-your-writes rows in one fused ranking. No mainstream system does this in a single plan:
+pgvector has vector+SQL but no graph hops or fused BM25; Qdrant has vector+payload filters but
+no joins, BM25 fusion, or traversal. The real-world alternative is Postgres + Qdrant + a text
+engine + a graph store joined in application code — with no cross-store consistency and no
+read-your-writes. LL does it over one substrate, one WAL, one MVCC model.
+
 ## Build
 
 ```sh
