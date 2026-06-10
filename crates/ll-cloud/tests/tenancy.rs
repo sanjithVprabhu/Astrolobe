@@ -124,10 +124,10 @@ async fn keys_are_hashed_at_rest() {
     let app = app(&dir, Some("adm"));
     let k = provision(&app, Some("adm"), "acme", json!({})).await;
 
-    // The plaintext key must never touch disk; only hashes are persisted.
+    // The plaintext key must never touch disk; only its hash is persisted.
     let raw = std::fs::read_to_string(dir.join("tenants.json")).unwrap();
     assert!(!raw.contains(&k), "plaintext key leaked into the registry: {raw}");
-    assert!(raw.contains("key_hashes"), "registry should store key_hashes: {raw}");
+    assert!(raw.contains(&ll_cloud::control::hash_key(&k)), "registry should store the key hash: {raw}");
 
     // The key still authenticates (resolved by hashing the presented key).
     let (s, _) = call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"n","kind":"i64"}]}))).await;
@@ -235,6 +235,38 @@ async fn semantic_is_503_without_a_configured_embedder() {
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
     let (s, _) = call(&app, "POST", "/v1/tables/d/nl", Some(&k), Some(json!({"query":"x"}))).await;
     assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn rbac_roles_are_enforced() {
+    let dir = root("rbac");
+    let app = app(&dir, Some("adm"));
+    let admin_key = provision(&app, Some("adm"), "acme", json!({})).await; // bootstrap key = Admin
+
+    // Issue read-only and write keys via the control plane.
+    let (_s, b) = call(&app, "POST", "/v1/tenants/acme/keys", Some("adm"), Some(json!({"role":"read"}))).await;
+    let read_key = b["key"].as_str().unwrap().to_string();
+    assert_eq!(b["role"], "read");
+    let (_s, b) = call(&app, "POST", "/v1/tenants/acme/keys", Some("adm"), Some(json!({"role":"write"}))).await;
+    let write_key = b["key"].as_str().unwrap().to_string();
+
+    call(&app, "POST", "/v1/tables", Some(&admin_key), Some(json!({"name":"t","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+
+    // Read key: may query, may not insert.
+    let (s, _) = call(&app, "POST", "/v1/tables/t/rows", Some(&read_key), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "read key must not insert");
+
+    // Write key: may insert, may not run maintenance.
+    let (s, _) = call(&app, "POST", "/v1/tables/t/rows", Some(&write_key), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await;
+    assert_eq!(s, StatusCode::OK, "write key should insert");
+    let (s, _) = call(&app, "POST", "/v1/maintenance/flush", Some(&write_key), None).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "write key must not flush");
+
+    // Read key can query; admin can flush.
+    let (s, _) = call(&app, "POST", "/v1/tables/t/query", Some(&read_key), Some(json!({"k":1,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+    assert_eq!(s, StatusCode::OK, "read key should query");
+    let (s, _) = call(&app, "POST", "/v1/maintenance/flush", Some(&admin_key), None).await;
+    assert_eq!(s, StatusCode::OK, "admin key should flush");
 }
 
 #[tokio::test]

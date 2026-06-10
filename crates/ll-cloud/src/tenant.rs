@@ -13,6 +13,41 @@ use ll_query::Database;
 use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
+/// What a given API key is allowed to do within its tenant. Ordered: `Read < Write < Admin`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Role {
+    /// Query / explain / schema / nl only.
+    Read,
+    /// Read plus insert / update / delete / create table.
+    #[default]
+    Write,
+    /// Write plus maintenance (flush / compact).
+    Admin,
+}
+
+impl Role {
+    fn rank(self) -> u8 {
+        match self {
+            Role::Read => 0,
+            Role::Write => 1,
+            Role::Admin => 2,
+        }
+    }
+    /// Whether this role satisfies a `required` minimum.
+    pub fn allows(self, required: Role) -> bool {
+        self.rank() >= required.rank()
+    }
+}
+
+/// A persisted API key: its hash and the role it grants.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyEntry {
+    pub hash: String,
+    #[serde(default)]
+    pub role: Role,
+}
+
 /// Per-tenant limits. `0` means unlimited.
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 pub struct Quota {
@@ -37,26 +72,27 @@ impl Quota {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantRecord {
     pub id: String,
-    pub key_hashes: Vec<String>,
+    pub keys: Vec<KeyEntry>,
     #[serde(default)]
     pub quota: Quota,
     #[serde(default)]
     pub suspended: bool,
 }
 
-/// The mutable, in-memory part of a tenant's metadata. Holds key hashes, not plaintext.
+/// The mutable, in-memory part of a tenant's metadata. Holds key hashes + roles, not plaintext.
 #[derive(Debug, Clone)]
 pub struct TenantMeta {
-    pub key_hashes: Vec<String>,
+    pub keys: Vec<KeyEntry>,
     pub quota: Quota,
     pub suspended: bool,
 }
 
-/// Returned once when a tenant is created — the only time the plaintext API key is revealed.
+/// Returned once when a key is issued — the only time the plaintext key is revealed.
 #[derive(Debug, Serialize)]
 pub struct Provisioned {
     pub id: String,
     pub key: String,
+    pub role: Role,
     pub quota: Quota,
 }
 
@@ -77,7 +113,7 @@ impl Tenant {
         let m = self.meta.read().await;
         TenantRecord {
             id: self.id.clone(),
-            key_hashes: m.key_hashes.clone(),
+            keys: m.keys.clone(),
             quota: m.quota,
             suspended: m.suspended,
         }
@@ -90,9 +126,16 @@ impl Tenant {
 pub struct TenantView {
     pub id: String,
     pub key_count: usize,
-    pub key_fingerprints: Vec<String>,
+    /// `(fingerprint, role)` per key — identify/audit keys without revealing them.
+    pub keys: Vec<KeyInfo>,
     pub quota: Quota,
     pub suspended: bool,
     pub rows: u64,
     pub tables: usize,
+}
+
+#[derive(Debug, Serialize)]
+pub struct KeyInfo {
+    pub fingerprint: String,
+    pub role: Role,
 }

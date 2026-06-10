@@ -52,7 +52,7 @@ curl -sXPOST localhost:8080/v1/tables/docs/query -H "authorization: Bearer $TKEY
 | GET | `/v1/tenants` | list tenants (id, keys, quota, suspended, rows, tables) |
 | GET | `/v1/tenants/{id}` | one tenant's view |
 | DELETE | `/v1/tenants/{id}` | deregister the tenant and revoke its keys, remove its data |
-| POST | `/v1/tenants/{id}/keys` | issue an additional API key |
+| POST | `/v1/tenants/{id}/keys` | issue an additional API key `{role?}` (read/write/admin) |
 | POST | `/v1/tenants/{id}/suspend` | block the tenant's data-plane access (403) |
 | POST | `/v1/tenants/{id}/activate` | re-enable a suspended tenant |
 
@@ -85,9 +85,22 @@ on delete) recomputed from the database at boot. Exceeding either returns `403`.
 - On boot, the control plane reloads the registry, reopens every tenant database, rebuilds the
   key index, and recomputes row counts.
 
+## Roles (RBAC)
+
+Every API key carries a role, enforced per route (`Read < Write < Admin`):
+
+| Role | May |
+|---|---|
+| `read` | query, explain, schema, nl |
+| `write` | read + create table, insert, update, delete |
+| `admin` | write + maintenance (flush, compact) |
+
+A tenant's bootstrap key (from `POST /v1/tenants`) is `admin`. Issue scoped keys with
+`POST /v1/tenants/{id}/keys {"role":"read"}`. An under-privileged call returns `403`.
+
 ## Not yet (roadmap)
 
-- RBAC (per-key roles within a tenant), audit logging, mTLS, encryption at rest.
+- Audit logging, mTLS, encryption at rest.
 - Rate limiting, usage metering/billing hooks, Prometheus metrics.
 - Backup/restore to object storage (per-tenant snapshots).
 - Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
@@ -97,4 +110,5 @@ on delete) recomputed from the database at boot. Exceeding either returns `403`.
 - ✅ Multi-tenant control plane + per-tenant isolated databases.
 - ✅ API keys hashed at rest (SHA-256); shown once at issue, never recoverable.
 - ✅ Per-tenant NL + semantic search + embed-on-insert (provider-level backends).
+- ✅ Per-key RBAC (read/write/admin) enforced per route.
 - ✅ Quotas (`max_tables`, `max_rows`); suspend/activate; restart-safe registry.

@@ -36,7 +36,7 @@ use ll_server::nl::kind_label;
 use ll_server::{embed, nl};
 
 use crate::control::ControlPlane;
-use crate::tenant::{Provisioned, Quota, Tenant, TenantView};
+use crate::tenant::{Provisioned, Quota, Role, Tenant, TenantView};
 
 /// Axum state: the shared control plane.
 pub type AppState = Arc<ControlPlane>;
@@ -89,12 +89,24 @@ async fn admin_auth(State(state): State<AppState>, req: Request, next: Next) -> 
 /// tenant in request extensions for the handlers.
 async fn tenant_auth(State(state): State<AppState>, mut req: Request, next: Next) -> Result<Response, AppError> {
     let key = bearer(&req).ok_or(AppError::Unauthorized)?;
-    let tenant = state.resolve(key).await.ok_or(AppError::Unauthorized)?;
+    let (tenant, role) = state.resolve(key).await.ok_or(AppError::Unauthorized)?;
     if tenant.meta.read().await.suspended {
         return Err(AppError::Forbidden("tenant is suspended".into()));
     }
     req.extensions_mut().insert(tenant);
+    req.extensions_mut().insert(role);
     Ok(next.run(req).await)
+}
+
+/// Enforce that the caller's key role meets a minimum.
+fn require_role(role: Role, required: Role) -> Result<(), AppError> {
+    if role.allows(required) {
+        Ok(())
+    } else {
+        Err(AppError::Forbidden(format!(
+            "this API key's role is insufficient for this operation (requires {required:?})"
+        )))
+    }
 }
 
 async fn health() -> Json<serde_json::Value> {
@@ -131,9 +143,19 @@ async fn delete_tenant(State(state): State<AppState>, Path(id): Path<String>) ->
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
-async fn add_key(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<serde_json::Value>, AppError> {
-    let key = state.add_key(&id).await?;
-    Ok(Json(serde_json::json!({ "key": key })))
+#[derive(Debug, Deserialize, Default)]
+struct AddKeyRequest {
+    #[serde(default)]
+    role: Role,
+}
+
+async fn add_key(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Option<Json<AddKeyRequest>>,
+) -> Result<Json<Provisioned>, AppError> {
+    let role = body.map(|b| b.0.role).unwrap_or_default();
+    Ok(Json(state.add_key(&id, role).await?))
 }
 
 async fn suspend(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<serde_json::Value>, AppError> {
@@ -150,8 +172,10 @@ async fn activate(State(state): State<AppState>, Path(id): Path<String>) -> Resu
 
 async fn create_table(
     Extension(tenant): Extension<Arc<Tenant>>,
+    Extension(role): Extension<Role>,
     Json(body): Json<CreateTableRequest>,
 ) -> Result<Json<CreateTableResponse>, AppError> {
+    require_role(role, Role::Write)?;
     let mut named: Vec<(String, ColumnKind)> = Vec::with_capacity(body.columns.len());
     for c in &body.columns {
         named.push((c.name.clone(), c.to_kind().map_err(AppError::BadRequest)?));
@@ -169,9 +193,11 @@ async fn create_table(
 async fn insert_row(
     State(state): State<AppState>,
     Extension(tenant): Extension<Arc<Tenant>>,
+    Extension(role): Extension<Role>,
     Path(table): Path<String>,
     Json(mut body): Json<RowRequest>,
 ) -> Result<Json<InsertResponse>, AppError> {
+    require_role(role, Role::Write)?;
     resolve_embeds(&state, &tenant, &table, &mut body.values).await?;
     let quota = tenant.meta.read().await.quota;
     if !quota.rows_ok(tenant.rows.load(Ordering::Relaxed), 1) {
@@ -190,9 +216,11 @@ async fn insert_row(
 async fn update_row(
     State(state): State<AppState>,
     Extension(tenant): Extension<Arc<Tenant>>,
+    Extension(role): Extension<Role>,
     Path((table, id)): Path<(String, u64)>,
     Json(mut body): Json<RowRequest>,
 ) -> Result<Json<MutateResponse>, AppError> {
+    require_role(role, Role::Write)?;
     resolve_embeds(&state, &tenant, &table, &mut body.values).await?;
     let vals = value_pairs(body);
     let refs: Vec<(&str, Value)> = vals.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
@@ -203,8 +231,10 @@ async fn update_row(
 
 async fn delete_row(
     Extension(tenant): Extension<Arc<Tenant>>,
+    Extension(role): Extension<Role>,
     Path((table, id)): Path<(String, u64)>,
 ) -> Result<Json<MutateResponse>, AppError> {
+    require_role(role, Role::Write)?;
     let applied = {
         let mut db = tenant.db.write().await;
         db.delete(&table, id)?
@@ -290,12 +320,20 @@ async fn schema(
     Ok(Json(SchemaResponse { table, columns }))
 }
 
-async fn flush(Extension(tenant): Extension<Arc<Tenant>>) -> Result<Json<serde_json::Value>, AppError> {
+async fn flush(
+    Extension(tenant): Extension<Arc<Tenant>>,
+    Extension(role): Extension<Role>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require_role(role, Role::Admin)?;
     tenant.db.write().await.flush()?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
-async fn compact(Extension(tenant): Extension<Arc<Tenant>>) -> Result<Json<serde_json::Value>, AppError> {
+async fn compact(
+    Extension(tenant): Extension<Arc<Tenant>>,
+    Extension(role): Extension<Role>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    require_role(role, Role::Admin)?;
     tenant.db.write().await.compact()?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }

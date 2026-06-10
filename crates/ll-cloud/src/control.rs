@@ -18,7 +18,7 @@ use ll_server::nl::LlmClient;
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::tenant::{Provisioned, Quota, Tenant, TenantMeta, TenantRecord, TenantView};
+use crate::tenant::{KeyEntry, KeyInfo, Provisioned, Quota, Role, Tenant, TenantMeta, TenantRecord, TenantView};
 
 /// SHA-256 (hex) of an API key. Keys are 192-bit random, so a fast cryptographic hash is the
 /// right primitive (unlike low-entropy passwords, no slow KDF is needed).
@@ -38,7 +38,7 @@ pub struct ControlPlane {
     /// `None` means open admin mode (no admin key) — dev only.
     admin_key: Option<String>,
     tenants: RwLock<HashMap<String, Arc<Tenant>>>,
-    key_index: RwLock<HashMap<String, String>>, // api key hash -> tenant id
+    key_index: RwLock<HashMap<String, (String, Role)>>, // api key hash -> (tenant id, role)
     /// Provider-level NL/embedding backends, shared across all tenants (the operator's
     /// credentials, not the tenant's). `None` disables `/nl` / `semantic` / `embed`.
     llm: Option<Arc<dyn LlmClient>>,
@@ -62,8 +62,8 @@ impl ControlPlane {
             let dir = root.join("tenants").join(&rec.id);
             let db = Database::open(&dir)?;
             let rows = db.live_row_count() as u64;
-            for h in &rec.key_hashes {
-                key_index.insert(h.clone(), rec.id.clone());
+            for k in &rec.keys {
+                key_index.insert(k.hash.clone(), (rec.id.clone(), k.role));
             }
             tenants.insert(
                 rec.id.clone(),
@@ -71,7 +71,7 @@ impl ControlPlane {
                     id: rec.id,
                     dir,
                     db: Arc::new(RwLock::new(db)),
-                    meta: RwLock::new(TenantMeta { key_hashes: rec.key_hashes, quota: rec.quota, suspended: rec.suspended }),
+                    meta: RwLock::new(TenantMeta { keys: rec.keys, quota: rec.quota, suspended: rec.suspended }),
                     rows: AtomicU64::new(rows),
                 }),
             );
@@ -121,15 +121,16 @@ impl ControlPlane {
         self.admin_key.is_none()
     }
 
-    /// Resolve an API key to its tenant by hashing it and looking up the hash, or `None`.
-    pub async fn resolve(&self, key: &str) -> Option<Arc<Tenant>> {
+    /// Resolve an API key to its `(tenant, role)` by hashing it and looking up the hash.
+    pub async fn resolve(&self, key: &str) -> Option<(Arc<Tenant>, Role)> {
         let hash = hash_key(key);
-        let id = self.key_index.read().await.get(&hash)?.clone();
-        self.tenants.read().await.get(&id).cloned()
+        let (id, role) = self.key_index.read().await.get(&hash)?.clone();
+        let tenant = self.tenants.read().await.get(&id).cloned()?;
+        Some((tenant, role))
     }
 
-    /// Create a fresh tenant with one generated API key. Returns the plaintext key **once** —
-    /// only its hash is stored.
+    /// Create a fresh tenant with one generated **admin** API key. Returns the plaintext key
+    /// **once** — only its hash is stored.
     pub async fn create_tenant(&self, id: String, quota: Quota) -> Result<Provisioned, AppError> {
         if !valid_id(&id) {
             return Err(AppError::BadRequest(
@@ -145,29 +146,31 @@ impl ControlPlane {
         let db = Database::create(&dir).map_err(AppError::from)?;
         let key = gen_key().map_err(AppError::from)?;
         let hash = hash_key(&key);
+        let role = Role::Admin; // the tenant's bootstrap key is a tenant-admin key
         let tenant = Arc::new(Tenant {
             id: id.clone(),
             dir,
             db: Arc::new(RwLock::new(db)),
-            meta: RwLock::new(TenantMeta { key_hashes: vec![hash.clone()], quota, suspended: false }),
+            meta: RwLock::new(TenantMeta { keys: vec![KeyEntry { hash: hash.clone(), role }], quota, suspended: false }),
             rows: AtomicU64::new(0),
         });
         tenants.insert(id.clone(), tenant.clone());
         drop(tenants);
-        self.key_index.write().await.insert(hash, id.clone());
+        self.key_index.write().await.insert(hash, (id.clone(), role));
         self.persist().await?;
-        Ok(Provisioned { id, key, quota })
+        Ok(Provisioned { id, key, role, quota })
     }
 
-    /// Issue an additional API key for a tenant. Returns the plaintext key once.
-    pub async fn add_key(&self, id: &str) -> Result<String, AppError> {
+    /// Issue an additional API key for a tenant with the given role. Returns the plaintext once.
+    pub async fn add_key(&self, id: &str, role: Role) -> Result<Provisioned, AppError> {
         let tenant = self.require(id).await?;
         let key = gen_key().map_err(AppError::from)?;
         let hash = hash_key(&key);
-        tenant.meta.write().await.key_hashes.push(hash.clone());
-        self.key_index.write().await.insert(hash, id.to_string());
+        tenant.meta.write().await.keys.push(KeyEntry { hash: hash.clone(), role });
+        self.key_index.write().await.insert(hash, (id.to_string(), role));
+        let quota = tenant.meta.read().await.quota;
         self.persist().await?;
-        Ok(key)
+        Ok(Provisioned { id: id.to_string(), key, role, quota })
     }
 
     pub async fn set_suspended(&self, id: &str, suspended: bool) -> Result<(), AppError> {
@@ -184,8 +187,8 @@ impl ControlPlane {
         };
         {
             let mut idx = self.key_index.write().await;
-            for h in &tenant.meta.read().await.key_hashes {
-                idx.remove(h);
+            for k in &tenant.meta.read().await.keys {
+                idx.remove(&k.hash);
             }
         }
         self.persist().await?;
@@ -216,10 +219,14 @@ impl ControlPlane {
         let tables = t.db.read().await.table_count();
         TenantView {
             id: t.id.clone(),
-            key_count: m.key_hashes.len(),
-            // First 12 hex chars of each key's hash — enough to identify a key without
-            // revealing it (keys are never recoverable once issued).
-            key_fingerprints: m.key_hashes.iter().map(|h| h[..12.min(h.len())].to_string()).collect(),
+            key_count: m.keys.len(),
+            // Fingerprint (first 12 hex of the hash) + role — identify a key without revealing
+            // it (keys are never recoverable once issued).
+            keys: m
+                .keys
+                .iter()
+                .map(|k| KeyInfo { fingerprint: k.hash[..12.min(k.hash.len())].to_string(), role: k.role })
+                .collect(),
             quota: m.quota,
             suspended: m.suspended,
             rows: t.rows.load(Ordering::Relaxed),
