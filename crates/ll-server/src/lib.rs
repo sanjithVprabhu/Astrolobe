@@ -11,6 +11,7 @@
 
 mod dto;
 mod error;
+pub mod embed;
 pub mod nl;
 
 use std::collections::HashSet;
@@ -27,8 +28,13 @@ use tokio::sync::RwLock;
 use ll_query::{ColumnKind, Database, Value};
 
 use crate::dto::*;
+use crate::embed::Embedder;
 use crate::error::AppError;
 use crate::nl::LlmClient;
+
+/// A boxed, `Send` future — lets the [`LlmClient`](nl::LlmClient) and [`Embedder`](embed::Embedder)
+/// traits stay object-safe (`Arc<dyn _>`) without an async-trait macro.
+pub type BoxFuture<'a, T> = std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
 /// The set of accepted API keys, or "open" (no auth) when none are configured.
 enum KeySet {
@@ -55,12 +61,14 @@ pub struct AppState {
     db: Arc<RwLock<Database>>,
     keys: Arc<KeySet>,
     llm: Option<Arc<dyn LlmClient>>,
+    embedder: Option<Arc<dyn Embedder>>,
 }
 
 impl AppState {
     /// Build state from a database and a list of API keys. An empty list means **open mode**
     /// (no authentication) — convenient for local development, never for production. Natural
-    /// language is disabled until [`with_llm`](Self::with_llm) supplies a backend.
+    /// language and embedding are disabled until [`with_llm`](Self::with_llm) /
+    /// [`with_embedder`](Self::with_embedder) supply backends.
     pub fn new(db: Database, api_keys: Vec<String>) -> Self {
         let keys = if api_keys.is_empty() {
             KeySet::Open
@@ -71,6 +79,7 @@ impl AppState {
             db: Arc::new(RwLock::new(db)),
             keys: Arc::new(keys),
             llm: None,
+            embedder: None,
         }
     }
 
@@ -80,9 +89,31 @@ impl AppState {
         self
     }
 
+    /// Attach an embedding backend, enabling the `semantic` query clause and the
+    /// `{"type":"embed",...}` row value.
+    pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
+        self.embedder = Some(embedder);
+        self
+    }
+
     /// Whether the server is running without authentication.
     pub fn is_open(&self) -> bool {
         self.keys.is_open()
+    }
+
+    /// Embed a single text, or 503 if no embedder is configured.
+    async fn embed_one(&self, text: String) -> Result<Vec<f32>, AppError> {
+        let mut v = self.embed_many(vec![text]).await?;
+        v.pop().ok_or_else(|| AppError::Internal("embedder returned no vector".into()))
+    }
+
+    /// Embed a batch of texts, or 503 if no embedder is configured.
+    async fn embed_many(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, AppError> {
+        let embedder = self
+            .embedder
+            .as_ref()
+            .ok_or_else(|| AppError::Unavailable("embedding is not configured (no embedder backend)".into()))?;
+        embedder.embed(texts).await.map_err(AppError::Internal)
     }
 }
 
@@ -147,8 +178,9 @@ async fn create_table(
 async fn insert_row(
     State(state): State<AppState>,
     Path(table): Path<String>,
-    Json(body): Json<RowRequest>,
+    Json(mut body): Json<RowRequest>,
 ) -> Result<Json<InsertResponse>, AppError> {
+    resolve_row_embeds(&state, &mut body.values).await?;
     let pairs = to_value_pairs(body);
     let vals: Vec<(&str, Value)> = pairs.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
     let mut db = state.db.write().await;
@@ -159,13 +191,52 @@ async fn insert_row(
 async fn update_row(
     State(state): State<AppState>,
     Path((table, id)): Path<(String, u64)>,
-    Json(body): Json<RowRequest>,
+    Json(mut body): Json<RowRequest>,
 ) -> Result<Json<MutateResponse>, AppError> {
+    resolve_row_embeds(&state, &mut body.values).await?;
     let pairs = to_value_pairs(body);
     let vals: Vec<(&str, Value)> = pairs.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
     let mut db = state.db.write().await;
     let applied = db.update(&table, id, &vals)?;
     Ok(Json(MutateResponse { applied }))
+}
+
+/// Replace any `{"type":"embed","value":"text"}` row values with the embedded vector, in one
+/// batched embedder call. No-op if the row has no embed values.
+async fn resolve_row_embeds(
+    state: &AppState,
+    values: &mut std::collections::HashMap<String, ApiValue>,
+) -> Result<(), AppError> {
+    let mut cols: Vec<String> = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
+    for (name, v) in values.iter() {
+        if let ApiValue::Embed(text) = v {
+            cols.push(name.clone());
+            texts.push(text.clone());
+        }
+    }
+    if texts.is_empty() {
+        return Ok(());
+    }
+    let vectors = state.embed_many(texts).await?;
+    for (col, vec) in cols.into_iter().zip(vectors) {
+        values.insert(col, ApiValue::Vector(vec));
+    }
+    Ok(())
+}
+
+/// If the query carries a `semantic` clause, embed its text into the `vector` clause. Errors
+/// if both are set (ambiguous) or no embedder is configured.
+async fn resolve_semantic(state: &AppState, req: &mut QueryRequest) -> Result<(), AppError> {
+    let Some(sem) = req.semantic.take() else {
+        return Ok(());
+    };
+    if req.vector.is_some() {
+        return Err(AppError::BadRequest("provide either `vector` or `semantic`, not both".into()));
+    }
+    let query = state.embed_one(sem.text).await?;
+    req.vector = Some(VectorClause { col: sem.col, query });
+    Ok(())
 }
 
 async fn delete_row(
@@ -180,8 +251,9 @@ async fn delete_row(
 async fn query(
     State(state): State<AppState>,
     Path(table): Path<String>,
-    Json(body): Json<QueryRequest>,
+    Json(mut body): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, AppError> {
+    resolve_semantic(&state, &mut body).await?;
     let q = body.to_hybrid().map_err(AppError::BadRequest)?;
     let db = state.db.read().await;
     let results = db
@@ -195,8 +267,9 @@ async fn query(
 async fn explain(
     State(state): State<AppState>,
     Path(table): Path<String>,
-    Json(body): Json<QueryRequest>,
+    Json(mut body): Json<QueryRequest>,
 ) -> Result<Json<ExplainResponse>, AppError> {
+    resolve_semantic(&state, &mut body).await?;
     let q = body.to_hybrid().map_err(AppError::BadRequest)?;
     let db = state.db.read().await;
     let plan = db.explain(&table, &q)?;
@@ -218,16 +291,18 @@ async fn nl_query(
         let db = state.db.read().await;
         db.columns(&table).ok_or_else(|| AppError::NotFound(format!("no such table: {table}")))?
     };
-    let system = nl::system_prompt(&table, &cols);
-    let schema = nl::query_tool_schema();
+    let semantic_enabled = state.embedder.is_some();
+    let system = nl::system_prompt(&table, &cols, semantic_enabled);
+    let schema = nl::query_tool_schema(semantic_enabled);
 
     // Compile NL → structured query (the model must call the tool; we get its input back).
     let compiled = llm
         .translate(system, body.query, schema)
         .await
         .map_err(AppError::Internal)?;
-    let req: QueryRequest = serde_json::from_value(compiled.clone())
+    let mut req: QueryRequest = serde_json::from_value(compiled.clone())
         .map_err(|e| AppError::Internal(format!("model produced an invalid query: {e}")))?;
+    resolve_semantic(&state, &mut req).await?;
     let q = req.to_hybrid().map_err(AppError::BadRequest)?;
 
     let db = state.db.read().await;

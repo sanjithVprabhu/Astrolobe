@@ -8,11 +8,15 @@
 //!   mode** (no auth) and logs a warning — fine for local dev, never for production.
 //! - `ANTHROPIC_API_KEY` — if set, enables the `/nl` natural-language endpoint.
 //! - `ANTHROPIC_MODEL`   — optional model override for NL (default `claude-sonnet-4-6`).
+//! - `LL_EMBED_KEY`      — if set, enables embedding (the `semantic` clause + embed-on-insert).
+//! - `LL_EMBED_URL`      — embeddings endpoint (default Voyage AI; any OpenAI-style works).
+//! - `LL_EMBED_MODEL`    — embedding model (default `voyage-3-lite`; must match column dim).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ll_query::Database;
+use ll_server::embed::HttpEmbedder;
 use ll_server::nl::AnthropicClient;
 use ll_server::{router, AppState};
 
@@ -41,6 +45,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         _ => false,
     };
 
+    // Enable embedding (semantic clause + embed-on-insert) when an embedding key is present.
+    let embed_enabled = match std::env::var("LL_EMBED_KEY") {
+        Ok(key) if !key.is_empty() => {
+            let url = std::env::var("LL_EMBED_URL")
+                .unwrap_or_else(|_| "https://api.voyageai.com/v1/embeddings".to_string());
+            let model = std::env::var("LL_EMBED_MODEL").unwrap_or_else(|_| "voyage-3-lite".to_string());
+            state = state.with_embedder(Arc::new(HttpEmbedder::new(url, key, model)));
+            true
+        }
+        _ => false,
+    };
+
     if state.is_open() {
         eprintln!(
             "WARNING: LL_API_KEYS is unset — running in OPEN MODE with no authentication. \
@@ -48,6 +64,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
     eprintln!("natural-language endpoint (/v1/tables/{{t}}/nl): {}", if nl_enabled { "enabled" } else { "disabled (set ANTHROPIC_API_KEY)" });
+    eprintln!("embedding (semantic clause + embed-on-insert): {}", if embed_enabled { "enabled" } else { "disabled (set LL_EMBED_KEY)" });
 
     let addr: SocketAddr = bind.parse()?;
     let listener = tokio::net::TcpListener::bind(addr).await?;

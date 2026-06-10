@@ -376,16 +376,36 @@ curl -XPOST localhost:8080/v1/tables/docs/nl -H 'authorization: Bearer secret' -
 ```
 
 NL is a thin, schema-grounded translation step — not a storage mode — and lowers onto the same
-`HybridQuery` IR as the SDK and (later) SQL. It covers text + scalar + graph clauses today;
-semantic *vector* search from natural language needs an embedding step (a pluggable embedder
-is the next increment).
+`HybridQuery` IR as the SDK and (later) SQL.
+
+### Semantic search without computing embeddings
+
+Set `LL_EMBED_KEY` (and optionally `LL_EMBED_URL` / `LL_EMBED_MODEL` — any OpenAI/Voyage-style
+`/embeddings` endpoint) and the server embeds text for you, on both sides:
+
+```sh
+# insert: send text to embed instead of a raw vector
+curl -XPOST localhost:8080/v1/tables/docs/rows -H 'authorization: Bearer secret' -H 'content-type: application/json' \
+  -d '{"values":{"embedding":{"type":"embed","value":"a paper on latent diffusion"},"year":{"type":"i64","value":2023}}}'
+
+# query: semantic similarity by meaning — the server embeds the text into a query vector
+curl -XPOST localhost:8080/v1/tables/docs/query -H 'authorization: Bearer secret' -H 'content-type: application/json' \
+  -d '{"k":5,"semantic":{"col":"embedding","text":"image generation models"}}'
+```
+
+With an embedder configured, `/nl` also gains a `semantic` clause, so "papers *about* X" maps
+to vector similarity, not just keyword match. The embedding model must produce vectors matching
+the column's dimension.
 
 ### Docker
 
 ```sh
 docker build -t ll-server .
 docker run -p 8080:8080 -v ll-data:/data \
-  -e LL_API_KEYS=secret -e ANTHROPIC_API_KEY=sk-... ll-server
+  -e LL_API_KEYS=secret \
+  -e ANTHROPIC_API_KEY=sk-...   `# enables /nl` \
+  -e LL_EMBED_KEY=...           `# enables semantic search + embed-on-insert` \
+  ll-server
 ```
 
 ## Build

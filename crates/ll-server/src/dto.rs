@@ -16,7 +16,9 @@
 use ll_query::{ColumnKind, HybridQuery, PredOp, Value};
 use serde::{Deserialize, Serialize};
 
-/// A JSON-friendly, type-tagged column value.
+/// A JSON-friendly, type-tagged column value. `embed` is an input-only convenience: a string
+/// to be turned into a vector by the server's embedder before insert (`{"type":"embed",
+/// "value":"some text"}`); it is resolved away in the row handlers, never stored as-is.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", content = "value", rename_all = "lowercase")]
 pub enum ApiValue {
@@ -27,6 +29,7 @@ pub enum ApiValue {
     Utf8(String),
     Vector(Vec<f32>),
     Edges(Vec<u64>),
+    Embed(String),
 }
 
 impl From<ApiValue> for Value {
@@ -39,6 +42,9 @@ impl From<ApiValue> for Value {
             ApiValue::Utf8(s) => Value::Utf8(s),
             ApiValue::Vector(v) => Value::Vector(v),
             ApiValue::Edges(e) => Value::Edges(e),
+            // Resolved to a Vector by the row handlers before conversion; if one reaches here
+            // (e.g. used in a filter, where it makes no sense) it is treated as null.
+            ApiValue::Embed(_) => Value::Null,
         }
     }
 }
@@ -125,6 +131,14 @@ pub struct VectorClause {
     pub query: Vec<f32>,
 }
 
+/// Semantic search: the server embeds `text` into a query vector for column `col`. Resolved
+/// into a [`VectorClause`] by the query handlers before planning.
+#[derive(Debug, Clone, Deserialize)]
+pub struct SemanticClause {
+    pub col: String,
+    pub text: String,
+}
+
 #[derive(Debug, Deserialize)]
 pub struct TextClause {
     pub col: String,
@@ -167,6 +181,9 @@ pub struct QueryRequest {
     pub k: usize,
     #[serde(default)]
     pub vector: Option<VectorClause>,
+    /// Semantic search by text; the server embeds it into `vector` before planning.
+    #[serde(default)]
+    pub semantic: Option<SemanticClause>,
     #[serde(default)]
     pub text: Option<TextClause>,
     #[serde(default)]

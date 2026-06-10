@@ -12,15 +12,10 @@
 //! query vector) — a pluggable embedder is the next increment; until then the vector clause is
 //! intentionally absent from the NL tool.
 
-use std::future::Future;
-use std::pin::Pin;
-
 use ll_query::ColumnKind;
 use serde_json::{json, Value};
 
-/// A boxed, `Send` future — lets [`LlmClient`] stay object-safe (`Arc<dyn LlmClient>`) without
-/// pulling in an async-trait macro.
-pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+pub use crate::BoxFuture;
 
 /// A backend that turns a natural-language request into a structured query object.
 ///
@@ -51,87 +46,105 @@ pub fn kind_label(kind: ColumnKind) -> (&'static str, Option<u16>) {
 }
 
 /// How a column can participate in a natural-language query (the hint given to the model).
-fn clause_hint(kind: ColumnKind) -> &'static str {
+/// When an embedder is configured, vector columns become usable via the `semantic` clause.
+fn clause_hint(kind: ColumnKind, semantic_enabled: bool) -> &'static str {
     match kind {
         ColumnKind::Text => "full-text search via the `text` clause (BM25)",
         ColumnKind::Edge => "graph reachability via the `graph` clause",
+        ColumnKind::Vector(_) if semantic_enabled => {
+            "semantic similarity via the `semantic` clause (the server embeds your text)"
+        }
         ColumnKind::Vector(_) => "semantic vector search — NOT available from natural language; ignore for queries",
         _ => "scalar filtering via the `filters` clause",
     }
 }
 
 /// The system prompt: the table's real schema plus strict instructions to only emit a tool
-/// call over existing columns.
-pub fn system_prompt(table: &str, cols: &[(String, ColumnKind)]) -> String {
+/// call over existing columns. `semantic_enabled` advertises the `semantic` clause for vector
+/// columns (only when an embedder is configured).
+pub fn system_prompt(table: &str, cols: &[(String, ColumnKind)], semantic_enabled: bool) -> String {
     let mut s = String::new();
     s.push_str(
         "You translate a user's natural-language request into a structured database query by \
          calling the `run_query` tool. Use ONLY the columns listed below, by their exact names. \
          Never invent columns. If the request implies a relevance/keyword search, use the \
-         `text` clause on a text column; for numeric/categorical constraints use `filters`; for \
-         \"reachable from\"/relationship constraints use `graph`. Always set a reasonable `k` \
-         (default 10).\n\n",
+         `text` clause on a text column; for meaning/topic similarity use the `semantic` clause \
+         on a vector column when available; for numeric/categorical constraints use `filters`; \
+         for \"reachable from\"/relationship constraints use `graph`. Always set a reasonable \
+         `k` (default 10).\n\n",
     );
     s.push_str(&format!("Table `{table}` columns:\n"));
     for (name, kind) in cols {
         let (label, dim) = kind_label(*kind);
         let dim = dim.map(|d| format!("({d})")).unwrap_or_default();
-        s.push_str(&format!("- `{name}`: {label}{dim} — {}\n", clause_hint(*kind)));
+        s.push_str(&format!("- `{name}`: {label}{dim} — {}\n", clause_hint(*kind, semantic_enabled)));
     }
     s
 }
 
 /// The JSON schema for the `run_query` tool's input — a `QueryRequest` restricted to the
-/// clauses the NL layer supports today (text / filters / graph). Kept in lockstep with
-/// `crate::dto::QueryRequest`.
-pub fn query_tool_schema() -> Value {
-    json!({
-        "type": "object",
-        "properties": {
-            "k": { "type": "integer", "description": "number of results to return", "minimum": 1 },
-            "text": {
+/// clauses the NL layer supports (text / filters / graph, plus `semantic` when an embedder is
+/// configured). Kept in lockstep with `crate::dto::QueryRequest`.
+pub fn query_tool_schema(semantic_enabled: bool) -> Value {
+    let mut props = json!({
+        "k": { "type": "integer", "description": "number of results to return", "minimum": 1 },
+        "text": {
+            "type": "object",
+            "description": "BM25 full-text search on a text column",
+            "properties": {
+                "col": { "type": "string" },
+                "query": { "type": "string" }
+            },
+            "required": ["col", "query"]
+        },
+        "filters": {
+            "type": "array",
+            "description": "scalar predicates, ANDed together",
+            "items": {
                 "type": "object",
-                "description": "BM25 full-text search on a text column",
                 "properties": {
                     "col": { "type": "string" },
-                    "query": { "type": "string" }
+                    "op": { "type": "string", "enum": ["eq", "ne", "gt", "ge", "lt", "le"] },
+                    "value": {
+                        "type": "object",
+                        "description": "a tagged value, e.g. {\"type\":\"i64\",\"value\":2020}",
+                        "properties": {
+                            "type": { "type": "string", "enum": ["bool", "i64", "f64", "utf8"] },
+                            "value": {}
+                        },
+                        "required": ["type", "value"]
+                    }
                 },
-                "required": ["col", "query"]
-            },
-            "filters": {
-                "type": "array",
-                "description": "scalar predicates, ANDed together",
-                "items": {
-                    "type": "object",
-                    "properties": {
-                        "col": { "type": "string" },
-                        "op": { "type": "string", "enum": ["eq", "ne", "gt", "ge", "lt", "le"] },
-                        "value": {
-                            "type": "object",
-                            "description": "a tagged value, e.g. {\"type\":\"i64\",\"value\":2020}",
-                            "properties": {
-                                "type": { "type": "string", "enum": ["bool", "i64", "f64", "utf8"] },
-                                "value": {}
-                            },
-                            "required": ["type", "value"]
-                        }
-                    },
-                    "required": ["col", "op", "value"]
-                }
-            },
-            "graph": {
-                "type": "object",
-                "description": "rows reachable from the seed row ids along an edge column",
-                "properties": {
-                    "col": { "type": "string" },
-                    "seeds": { "type": "array", "items": { "type": "integer" } },
-                    "depth": { "type": "integer", "minimum": 1 }
-                },
-                "required": ["col", "seeds", "depth"]
+                "required": ["col", "op", "value"]
             }
         },
-        "required": ["k"]
-    })
+        "graph": {
+            "type": "object",
+            "description": "rows reachable from the seed row ids along an edge column",
+            "properties": {
+                "col": { "type": "string" },
+                "seeds": { "type": "array", "items": { "type": "integer" } },
+                "depth": { "type": "integer", "minimum": 1 }
+            },
+            "required": ["col", "seeds", "depth"]
+        }
+    });
+
+    if semantic_enabled {
+        // The server embeds `text` into a query vector for `col` — semantic similarity search
+        // without the client computing embeddings.
+        props["semantic"] = json!({
+            "type": "object",
+            "description": "semantic similarity search: the server embeds `text` into a vector for `col`",
+            "properties": {
+                "col": { "type": "string" },
+                "text": { "type": "string" }
+            },
+            "required": ["col", "text"]
+        });
+    }
+
+    json!({ "type": "object", "properties": props, "required": ["k"] })
 }
 
 /// The real LLM backend: the Anthropic Messages API with a forced `run_query` tool call.

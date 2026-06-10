@@ -8,6 +8,7 @@ use axum::http::{Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ll_query::Database;
+use ll_server::embed::Embedder;
 use ll_server::nl::{BoxFuture, LlmClient};
 use ll_server::{router, AppState};
 use serde_json::{json, Value};
@@ -32,6 +33,17 @@ impl LlmClient for MockLlm {
     fn translate<'a>(&'a self, _system: String, _user: String, _schema: Value) -> BoxFuture<'a, Result<Value, String>> {
         let v = self.0.clone();
         Box::pin(async move { Ok(v) })
+    }
+}
+
+/// A deterministic embedder: every text maps to the same fixed 2-d vector — enough to test
+/// that the `semantic`/`embed` paths embed-then-search without a network call.
+struct MockEmbedder(Vec<f32>);
+
+impl Embedder for MockEmbedder {
+    fn embed<'a>(&'a self, texts: Vec<String>) -> BoxFuture<'a, Result<Vec<Vec<f32>>, String>> {
+        let v = self.0.clone();
+        Box::pin(async move { Ok(texts.iter().map(|_| v.clone()).collect()) })
     }
 }
 
@@ -200,6 +212,64 @@ async fn nl_endpoint_compiles_and_runs_a_query() {
     let results = body["results"].as_array().unwrap();
     assert_eq!(results.len(), 1, "nl results: {body}");
     assert_eq!(results[0]["row_id"].as_u64().unwrap(), id1);
+}
+
+#[tokio::test]
+async fn semantic_clause_embeds_then_searches() {
+    // The embedder maps any text to [1,0]; so a semantic query should rank the row at [1,0]
+    // ahead of the row at [10,0], without the client ever sending a vector.
+    let state = AppState::new(fresh_db("sem"), vec![]).with_embedder(Arc::new(MockEmbedder(vec![1.0, 0.0])));
+    let app = router(state);
+    let k = None;
+
+    call(&app, "POST", "/v1/tables", k, Some(json!({"name":"docs","columns":[{"name":"emb","kind":"vector","dim":2}]}))).await;
+    let (_s, near) = call(&app, "POST", "/v1/tables/docs/rows", k, Some(json!({"values":{"emb":{"type":"vector","value":[1.0,0.0]}}}))).await;
+    let id_near = near["row_id"].as_u64().unwrap();
+    call(&app, "POST", "/v1/tables/docs/rows", k, Some(json!({"values":{"emb":{"type":"vector","value":[10.0,0.0]}}}))).await;
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/v1/tables/docs/query",
+        k,
+        Some(json!({"k":1, "semantic": {"col":"emb","text":"whatever the user typed"}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "semantic: {body}");
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results[0]["row_id"].as_u64().unwrap(), id_near, "semantic search ranked wrong row: {body}");
+}
+
+#[tokio::test]
+async fn embed_on_insert_stores_a_vector() {
+    let state = AppState::new(fresh_db("emb_ins"), vec![]).with_embedder(Arc::new(MockEmbedder(vec![1.0, 0.0])));
+    let app = router(state);
+    let k = None;
+
+    call(&app, "POST", "/v1/tables", k, Some(json!({"name":"docs","columns":[{"name":"emb","kind":"vector","dim":2}]}))).await;
+    // Insert with text-to-embed instead of a raw vector.
+    let (status, b) = call(
+        &app,
+        "POST",
+        "/v1/tables/docs/rows",
+        k,
+        Some(json!({"values":{"emb":{"type":"embed","value":"some document text"}}})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "embed-insert: {b}");
+    let id = b["row_id"].as_u64().unwrap();
+
+    // It was embedded to [1,0]; a vector query at [1,0] finds it.
+    let (_s, body) = call(&app, "POST", "/v1/tables/docs/query", k, Some(json!({"k":1,"vector":{"col":"emb","query":[1.0,0.0]}}))).await;
+    assert_eq!(body["results"][0]["row_id"].as_u64().unwrap(), id, "embedded row not found: {body}");
+}
+
+#[tokio::test]
+async fn semantic_without_embedder_is_503() {
+    let app = app_with_keys("sem503", vec![]);
+    call(&app, "POST", "/v1/tables", None, Some(json!({"name":"d","columns":[{"name":"e","kind":"vector","dim":2}]}))).await;
+    let (status, _) = call(&app, "POST", "/v1/tables/d/query", None, Some(json!({"k":1,"semantic":{"col":"e","text":"x"}}))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]
