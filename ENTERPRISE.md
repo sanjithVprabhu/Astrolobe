@@ -55,6 +55,7 @@ curl -sXPOST localhost:8080/v1/tables/docs/query -H "authorization: Bearer $TKEY
 | POST | `/v1/tenants/{id}/keys` | issue an additional API key `{role?}` (read/write/admin) |
 | POST | `/v1/tenants/{id}/suspend` | block the tenant's data-plane access (403) |
 | POST | `/v1/tenants/{id}/activate` | re-enable a suspended tenant |
+| GET | `/v1/audit?limit=N` | read the most recent audit entries |
 
 ## Data-plane API (tenant key)
 
@@ -113,9 +114,17 @@ Every API key carries a role, enforced per route (`Read < Write < Admin`):
 A tenant's bootstrap key (from `POST /v1/tenants`) is `admin`. Issue scoped keys with
 `POST /v1/tenants/{id}/keys {"role":"read"}`. An under-privileged call returns `403`.
 
+## Audit log
+
+Every control-plane and data-plane **mutation** is appended as a JSON line to `<root>/audit.log`
+— a single global, append-only file that outlives individual tenants (so "who deleted tenant X"
+survives the deletion). Each entry records `{ts_ms, plane, tenant, actor, method, path, status}`;
+the data-plane actor is a key **fingerprint**, never the key. Reads aren't audited. Tail it via
+`GET /v1/audit?limit=N` (admin).
+
 ## Not yet (roadmap)
 
-- Audit logging, mTLS, encryption at rest.
+- mTLS, encryption at rest.
 - Prometheus `/metrics` endpoint (scrape the per-tenant usage counters).
 - Backup/restore to object storage (per-tenant snapshots).
 - Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
@@ -128,4 +137,5 @@ A tenant's bootstrap key (from `POST /v1/tenants`) is `admin`. Issue scoped keys
 - ✅ Per-key RBAC (read/write/admin) enforced per route.
 - ✅ Quotas (`max_tables`, `max_rows`) + per-tenant rate limiting (`429`).
 - ✅ Usage metering (per-tenant request counters).
+- ✅ Audit log (append-only, global, `GET /v1/audit`).
 - ✅ Suspend/activate; restart-safe registry.

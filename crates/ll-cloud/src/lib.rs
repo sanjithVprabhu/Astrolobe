@@ -15,19 +15,23 @@
 //! the property enterprise buyers actually need: blast-radius containment, per-tenant backup
 //! and delete, and no cross-tenant data path to get wrong.
 
+pub mod audit;
 pub mod control;
 pub mod tenant;
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
 
-use axum::extract::{Path, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::header::AUTHORIZATION;
+use axum::http::Method;
 use axum::middleware::{self, Next};
 use axum::response::Response;
 use axum::routing::{get, patch, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
+
+use crate::audit::AuditEntry;
 
 use ll_query::{ColumnKind, Value};
 use ll_server::dto::*;
@@ -50,6 +54,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tenants/{id}/keys", post(add_key))
         .route("/v1/tenants/{id}/suspend", post(suspend))
         .route("/v1/tenants/{id}/activate", post(activate))
+        .route("/v1/audit", get(get_audit))
         .layer(middleware::from_fn_with_state(state.clone(), admin_auth))
         .with_state(state.clone());
 
@@ -76,13 +81,37 @@ fn bearer(req: &Request) -> Option<&str> {
         .and_then(|h| h.strip_prefix("Bearer "))
 }
 
-/// Control-plane gate: require the admin key (or open in dev mode).
+/// Control-plane gate: require the admin key (or open in dev mode). Audits mutations.
 async fn admin_auth(State(state): State<AppState>, req: Request, next: Next) -> Result<Response, AppError> {
-    if state.admin_ok(bearer(&req)) {
-        Ok(next.run(req).await)
-    } else {
-        Err(AppError::Unauthorized)
+    if !state.admin_ok(bearer(&req)) {
+        return Err(AppError::Unauthorized);
     }
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let resp = next.run(req).await;
+    if is_control_mutation(&method, &path) {
+        state.audit("control", tenant_from_path(&path), "admin", method.as_str(), &path, resp.status().as_u16());
+    }
+    Ok(resp)
+}
+
+/// Control-plane mutations: POST/DELETE under `/v1/tenants…`.
+fn is_control_mutation(method: &Method, path: &str) -> bool {
+    path.starts_with("/v1/tenants") && (method == Method::POST || method == Method::DELETE)
+}
+
+/// Data-plane mutations: table create, row writes, and maintenance (not query/explain/nl/schema).
+fn is_data_mutation(method: &Method, path: &str) -> bool {
+    match *method {
+        Method::PATCH | Method::DELETE => path.contains("/rows"),
+        Method::POST => path == "/v1/tables" || path.ends_with("/rows") || path.starts_with("/v1/maintenance/"),
+        _ => false,
+    }
+}
+
+/// Extract a tenant id from a `/v1/tenants/{id}[/…]` path, if present.
+fn tenant_from_path(path: &str) -> Option<&str> {
+    path.strip_prefix("/v1/tenants/").map(|rest| rest.split('/').next().unwrap_or(rest))
 }
 
 /// Data-plane gate: resolve the API key to its tenant, reject suspended tenants, and stash the
@@ -96,10 +125,18 @@ async fn tenant_auth(State(state): State<AppState>, mut req: Request, next: Next
     if !tenant.allow_request() {
         return Err(AppError::TooManyRequests("rate limit exceeded".into()));
     }
-    tenant.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // usage metering
+    tenant.requests.fetch_add(1, Ordering::Relaxed); // usage metering
+    let method = req.method().clone();
+    let path = req.uri().path().to_string();
+    let actor = crate::control::hash_key(key)[..12].to_string(); // key fingerprint, never the key
+    let tid = tenant.id.clone();
     req.extensions_mut().insert(tenant);
     req.extensions_mut().insert(role);
-    Ok(next.run(req).await)
+    let resp = next.run(req).await;
+    if is_data_mutation(&method, &path) {
+        state.audit("data", Some(&tid), &actor, method.as_str(), &path, resp.status().as_u16());
+    }
+    Ok(resp)
 }
 
 /// Enforce that the caller's key role meets a minimum.
@@ -136,6 +173,19 @@ async fn create_tenant(
 
 async fn list_tenants(State(state): State<AppState>) -> Json<Vec<TenantView>> {
     Json(state.list().await)
+}
+
+#[derive(Debug, Deserialize)]
+struct AuditQuery {
+    #[serde(default = "default_audit_limit")]
+    limit: usize,
+}
+fn default_audit_limit() -> usize {
+    100
+}
+
+async fn get_audit(State(state): State<AppState>, Query(q): Query<AuditQuery>) -> Json<Vec<AuditEntry>> {
+    Json(state.audit_recent(q.limit))
 }
 
 async fn get_tenant(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<TenantView>, AppError> {

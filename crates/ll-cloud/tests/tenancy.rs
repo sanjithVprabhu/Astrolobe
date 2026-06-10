@@ -290,6 +290,35 @@ async fn rate_limit_returns_429_and_meters_requests() {
 }
 
 #[tokio::test]
+async fn audit_log_records_mutations_not_reads() {
+    let dir = root("audit");
+    let app = app(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await; // control: create tenant
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"v","kind":"vector","dim":2}]}))).await; // data: create table
+    call(&app, "POST", "/v1/tables/t/rows", Some(&k), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await; // data: insert
+    // A read — must NOT be audited.
+    call(&app, "POST", "/v1/tables/t/query", Some(&k), Some(json!({"k":1,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+
+    let (s, b) = call(&app, "GET", "/v1/audit", Some("adm"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    let entries = b.as_array().unwrap();
+    let paths: Vec<&str> = entries.iter().map(|e| e["path"].as_str().unwrap()).collect();
+    assert!(paths.contains(&"/v1/tenants"), "tenant creation should be audited: {b}");
+    assert!(paths.contains(&"/v1/tables"), "create table should be audited: {b}");
+    assert!(paths.iter().any(|p| p.ends_with("/rows")), "insert should be audited: {b}");
+    assert!(!paths.iter().any(|p| p.ends_with("/query")), "reads must NOT be audited: {b}");
+
+    // The data-plane entry records the tenant and a key fingerprint (never the key).
+    let insert = entries.iter().find(|e| e["path"].as_str().unwrap().ends_with("/rows")).unwrap();
+    assert_eq!(insert["tenant"], "acme");
+    assert_eq!(insert["plane"], "data");
+    assert!(!b.to_string().contains(&k), "audit log must not contain the plaintext key");
+
+    // The log is also persisted to disk (append-only).
+    assert!(dir.join("audit.log").exists());
+}
+
+#[tokio::test]
 async fn delete_tenant_revokes_its_key() {
     let dir = root("del");
     let app = app(&dir, Some("adm"));

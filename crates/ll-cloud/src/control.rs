@@ -18,6 +18,8 @@ use ll_server::nl::LlmClient;
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
+use crate::audit::{Audit, AuditEntry};
+
 use crate::tenant::{
     KeyEntry, KeyInfo, Provisioned, Quota, Role, Tenant, TenantMeta, TenantRecord, TenantView, TokenBucket,
 };
@@ -45,6 +47,7 @@ pub struct ControlPlane {
     /// credentials, not the tenant's). `None` disables `/nl` / `semantic` / `embed`.
     llm: Option<Arc<dyn LlmClient>>,
     embedder: Option<Arc<dyn Embedder>>,
+    audit: Audit,
 }
 
 impl ControlPlane {
@@ -82,6 +85,7 @@ impl ControlPlane {
             );
         }
 
+        let audit = Audit::open(root.join("audit.log"))?;
         Ok(ControlPlane {
             root,
             admin_key,
@@ -89,7 +93,26 @@ impl ControlPlane {
             key_index: RwLock::new(key_index),
             llm: None,
             embedder: None,
+            audit,
         })
+    }
+
+    /// Record one mutation in the audit log.
+    pub fn audit(&self, plane: &str, tenant: Option<&str>, actor: &str, method: &str, path: &str, status: u16) {
+        self.audit.log(&AuditEntry {
+            ts_ms: crate::audit::now_ms(),
+            plane: plane.to_string(),
+            tenant: tenant.map(|s| s.to_string()),
+            actor: actor.to_string(),
+            method: method.to_string(),
+            path: path.to_string(),
+            status,
+        });
+    }
+
+    /// The most recent `limit` audit entries (newest last).
+    pub fn audit_recent(&self, limit: usize) -> Vec<AuditEntry> {
+        crate::audit::read_recent(self.root.join("audit.log"), limit)
     }
 
     /// Attach a provider-level LLM backend (enables `/nl` for all tenants).
