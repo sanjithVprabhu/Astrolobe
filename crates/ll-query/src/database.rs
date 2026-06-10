@@ -12,12 +12,13 @@
 //! truncated. Because recovery filters the WAL by the manifest's checkpoint LSN, a crash at
 //! any point never double-applies or loses committed data.
 
+use std::collections::BTreeSet;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use ll_catalog::{Catalog, ColumnKind};
-use ll_engine::{Engine, Row, Value};
+use ll_engine::{Engine, Memtable, Op, Row, Value};
 use ll_format::read_file;
 
 use crate::exec::{execute, explain_plan, PredOp, Query};
@@ -252,6 +253,63 @@ impl Database {
         Ok(row_id)
     }
 
+    /// Delete `row_id` from `table`. Writes a tombstone through the engine (WAL + memtable) at
+    /// a fresh LSN; because that LSN is newer than any flushed copy, the global
+    /// newest-version-wins resolver suppresses the row everywhere, including in already-flushed
+    /// segments. Returns `Ok(false)` if the row doesn't currently exist (absent or already
+    /// deleted) or belongs to another table — no tombstone is written in that case.
+    pub fn delete(&mut self, table: &str, row_id: u64) -> io::Result<bool> {
+        let table_id = self
+            .catalog
+            .table(table)
+            .ok_or_else(|| io::Error::other(format!("no such table: {table}")))?
+            .table_id;
+        // Only delete a live row that belongs to this table.
+        match self.resolve_live(row_id) {
+            Some(src) if self.row_table_id(src, row_id) == Some(table_id) => {}
+            _ => return Ok(false),
+        }
+        self.engine.delete(row_id)?;
+        Ok(true)
+    }
+
+    /// Update `row_id` in `table`, overwriting the named columns and leaving the rest intact.
+    /// Reconstructs the row's current (newest, live) version from whichever source holds it —
+    /// memtable or a flushed segment — applies the new values, and re-inserts under the same
+    /// `row_id` at a fresh LSN, so the new version supersedes the old copy via the
+    /// newest-version-wins resolver. Returns `Ok(false)` if the row doesn't currently exist or
+    /// belongs to another table.
+    pub fn update(&mut self, table: &str, row_id: u64, values: &[(&str, Value)]) -> io::Result<bool> {
+        let t = self
+            .catalog
+            .table(table)
+            .ok_or_else(|| io::Error::other(format!("no such table: {table}")))?;
+        let table_id = t.table_id;
+        // Resolve names → column ids up front (validates the update payload against the schema).
+        let mut updates: Vec<(u32, Value)> = Vec::with_capacity(values.len());
+        for (name, val) in values {
+            let c = t
+                .column(name)
+                .ok_or_else(|| io::Error::other(format!("no such column: {table}.{name}")))?;
+            updates.push((c.column_id, val.clone()));
+        }
+        // Reconstruct the current row from its authoritative source.
+        let Some(src_idx) = self.resolve_live(row_id) else {
+            return Ok(false);
+        };
+        if self.row_table_id(src_idx, row_id) != Some(table_id) {
+            return Ok(false);
+        }
+        let Some(mut row) = self.reconstruct_row(src_idx, row_id, table_id) else {
+            return Ok(false);
+        };
+        for (cid, val) in updates {
+            row.insert(cid, val);
+        }
+        self.engine.insert(row_id, row)?;
+        Ok(true)
+    }
+
     /// Flush the memtable to a new `.vss` segment and reset it, crash-safely: write+fsync the
     /// segment, record it (with the new checkpoint LSN) in the manifest atomically, then
     /// truncate the WAL. A crash between any of these steps is safe — recovery filters the
@@ -282,6 +340,93 @@ impl Database {
         atomic_write(&self.dir.join(MANIFEST_NAME), &manifest.encode())?;
         self.engine.checkpoint_wal(new_base)?;
         self.engine.reset_memtable();
+        Ok(())
+    }
+
+    /// Merge every segment **and** the memtable into a single fresh segment, dropping deleted
+    /// rows (tombstones) and keeping only the newest version of each surviving row. This is how
+    /// space from updates/deletes is reclaimed: tombstones, which otherwise accumulate forever
+    /// (each delete persists a marker so it keeps suppressing older copies), are physically
+    /// removed once no older segment can resurrect the row.
+    ///
+    /// Crash-safe, same discipline as [`flush`](Self::flush): write+fsync the new segment, then
+    /// atomically swing the manifest to reference it alone (with an advanced checkpoint LSN),
+    /// then truncate the WAL, and only then unlink the old segment files. A crash at any point
+    /// leaves either the pre-compaction state (manifest still names the old segments) or the
+    /// post-compaction state (manifest names the new one) — never a torn mix.
+    pub fn compact(&mut self) -> io::Result<()> {
+        // Materialize the newest live version of every row across all sources. `all_rows`
+        // yields only live (non-deleted) ids per source; `resolve_live` then confirms the
+        // *globally* newest version isn't a tombstone (a row live in an old segment but deleted
+        // in a newer one is correctly dropped here).
+        let merged: Vec<(u64, Row)> = {
+            let mut ids: BTreeSet<u64> = BTreeSet::new();
+            for s in &self.sources() {
+                ids.extend(s.all_rows(SNAPSHOT_LATEST));
+            }
+            let mut out = Vec::with_capacity(ids.len());
+            for id in ids {
+                if let Some(src_idx) = self.resolve_live(id) {
+                    if let Some(tid) = self.row_table_id(src_idx, id) {
+                        if let Some(row) = self.reconstruct_row(src_idx, id, tid) {
+                            out.push((id, row));
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let old_names = std::mem::take(&mut self.seg_names);
+        let old_segments_empty = old_names.is_empty();
+        self.segments.clear();
+
+        // Build the new single-segment state (empty if nothing survives compaction).
+        let mut new_seg_names: Vec<String> = Vec::new();
+        if !merged.is_empty() {
+            // A synthetic memtable of the survivors, flushed through the normal indexed path.
+            // All stamped at LSN 1 — below any future WAL LSN, so later writes still supersede
+            // these rows via newest-version-wins; within one segment per-row order is moot
+            // because each id appears exactly once.
+            let mut mem = Memtable::new();
+            for (id, row) in &merged {
+                mem.apply(*id, Op::Put(row.clone()), 1);
+            }
+            let name = format!("seg-{:05}.vss", self.seg_seq);
+            let path = self.dir.join(&name);
+            let n = Engine::flush_memtable_to(&mem, &path)?;
+            if n > 0 {
+                self.seg_seq += 1;
+                let f = read_file(&path).map_err(io::Error::other)?;
+                self.segments.push(FileSource::new(Arc::new(f)));
+                new_seg_names.push(name);
+            }
+        }
+
+        // If there was nothing to fold and nothing to drop, leave the WAL/manifest untouched.
+        if merged.is_empty() && old_segments_empty {
+            return Ok(());
+        }
+
+        self.seg_names = new_seg_names;
+        let new_base = self.engine.next_lsn();
+        let manifest = Manifest {
+            next_row_id: self.next_row_id,
+            seg_seq: self.seg_seq,
+            checkpoint_lsn: new_base.saturating_sub(1),
+            segments: self.seg_names.clone(),
+        };
+        atomic_write(&self.dir.join(MANIFEST_NAME), &manifest.encode())?;
+        self.engine.checkpoint_wal(new_base)?;
+        self.engine.reset_memtable();
+
+        // Now that the manifest no longer references them, the old segment files are
+        // unreachable — safe to unlink. A crash before this just leaves harmless orphans.
+        for name in &old_names {
+            if !self.seg_names.contains(name) {
+                let _ = std::fs::remove_file(self.dir.join(name));
+            }
+        }
         Ok(())
     }
 
@@ -321,6 +466,62 @@ impl Database {
             sources.push(fs);
         }
         sources
+    }
+
+    /// Index into [`sources`](Self::sources) of the source holding `row_id`'s newest version
+    /// visible now — but only if that newest version is live (not a tombstone). `None` if the
+    /// row is absent or its newest version is deleted. This is the global newest-version-wins
+    /// rule the executor uses, surfaced for mutations.
+    fn resolve_live(&self, row_id: u64) -> Option<usize> {
+        let sources = self.sources();
+        let mut best: Option<(usize, u64, bool)> = None;
+        for (i, s) in sources.iter().enumerate() {
+            if let Some((stamp, deleted)) = s.version_at(row_id, SNAPSHOT_LATEST) {
+                if best.is_none_or(|(_, b, _)| stamp > b) {
+                    best = Some((i, stamp, deleted));
+                }
+            }
+        }
+        match best {
+            Some((i, _, false)) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The `table_id` recorded on `row_id` in source `src_idx` (from its system column).
+    fn row_table_id(&self, src_idx: usize, row_id: u64) -> Option<u32> {
+        match self.sources().get(src_idx)?.scalar(row_id, SYS_TABLE_COL, SNAPSHOT_LATEST)? {
+            Value::I64(t) => Some(t as u32),
+            _ => None,
+        }
+    }
+
+    /// Reconstruct the full row for `row_id` from source `src_idx`, by reading each of the
+    /// table's columns (edges via the edge index, everything else via the column chunk) plus
+    /// the system `table_id`. Used by [`update`](Self::update) and [`compact`](Self::compact)
+    /// to materialize a row that may live only in a flushed segment.
+    fn reconstruct_row(&self, src_idx: usize, row_id: u64, table_id: u32) -> Option<Row> {
+        let sources = self.sources();
+        let src = *sources.get(src_idx)?;
+        let t = self.catalog.table_by_id(table_id)?;
+        let mut row = Row::new();
+        for c in &t.columns {
+            match c.kind {
+                ColumnKind::Edge => {
+                    let nbrs = src.out_neighbors(c.column_id, row_id, SNAPSHOT_LATEST);
+                    if !nbrs.is_empty() {
+                        row.insert(c.column_id, Value::Edges(nbrs));
+                    }
+                }
+                _ => {
+                    if let Some(v) = src.scalar(row_id, c.column_id, SNAPSHOT_LATEST) {
+                        row.insert(c.column_id, v);
+                    }
+                }
+            }
+        }
+        row.insert(SYS_TABLE_COL, Value::I64(table_id as i64));
+        Some(row)
     }
 
     /// Run a hybrid query over `table`, fusing recent (memtable) and persisted (segments)

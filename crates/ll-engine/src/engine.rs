@@ -151,7 +151,16 @@ impl Engine {
     /// delete keep suppressing the row's stale copy in older segments. Returns the number
     /// of entries written (live + tombstones).
     pub fn flush_to<P: AsRef<Path>>(&self, vss_path: P) -> io::Result<usize> {
-        let visible = self.mem.visible_entries_versioned();
+        Self::flush_memtable_to(&self.mem, vss_path)
+    }
+
+    /// Flush an arbitrary memtable's visible entries to a fully-indexed `.vss` file. This is
+    /// the shared machinery behind [`flush_to`] (this engine's own memtable). Compaction
+    /// builds a synthetic memtable holding the merged newest-live version of every row across
+    /// the old segments + memtable and flushes it through this same path, so the rewritten
+    /// segment is indexed identically to a normal flush.
+    pub fn flush_memtable_to<P: AsRef<Path>>(mem: &Memtable, vss_path: P) -> io::Result<usize> {
+        let visible = mem.visible_entries_versioned();
         let entries: Vec<(u64, Option<&Row>)> = visible.iter().map(|(id, _, r)| (*id, *r)).collect();
         let n = entries.len();
         let translation: Vec<u64> = visible.iter().map(|(id, _, _)| *id).collect();
@@ -181,14 +190,14 @@ impl Engine {
 
         let meta = FileMeta {
             file_uuid: [0u8; 16],
-            min_lsn: self.mem.min_lsn(),
-            max_lsn: self.mem.max_lsn(),
+            min_lsn: mem.min_lsn(),
+            max_lsn: mem.max_lsn(),
             row_count: n as u64,
             schema_fingerprint: 0,
             creation_unix_nanos: 0,
             schema_blob: Vec::new(),
             mvcc: MvccSummary {
-                min_xmin: self.mem.min_lsn(),
+                min_xmin: mem.min_lsn(),
                 max_xmax: u64::MAX,
                 tombstone_count,
                 live_count,

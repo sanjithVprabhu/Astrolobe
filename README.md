@@ -1,8 +1,35 @@
 # LL — an AI-native database (working codename)
 
-LL integrates relational, vector, full-text, and graph storage into **one** storage
-substrate, one WAL, one MVCC model, one cost-based optimizer, and one file format.
-Single-node first; distribution is an additive later layer.
+**One database for relational, vector, full-text, and graph — not four systems stitched
+together in application code.** A single record is a row, a vector, a document, and a graph
+node at once; one query fuses all four; one transaction makes a write visible across all of
+them at the same instant.
+
+Today, an AI application that needs structured filters *and* semantic search *and* full-text
+*and* relationship traversal runs Postgres + a vector DB + Elasticsearch + a graph DB, and
+joins their results by hand — with no shared transaction, no shared snapshot, and four
+systems to operate. LL is the bet that this belongs in **one** engine: one storage substrate,
+one write-ahead log, one MVCC model, one cost-based optimizer, one file format. Single-node
+first; distribution is an additive later layer.
+
+### Try it in 60 seconds
+
+```sh
+cargo run --release -p ll-query --example wedge
+```
+
+This runs one query — vector similarity + BM25 text + graph reachability + a scalar filter,
+fused — across freshly-inserted (in-memory) and persisted (on-disk) data in a single plan.
+No other open-source database answers this in one query. ([what it does, in detail](#the-wedge-one-plan-no-one-else-runs))
+
+To exercise the engine directly:
+
+```sh
+cargo test                                                       # the full suite
+cargo run --release -p ll-bench -- ./benchdata 50000 128 50 16   # filtered-vector benchmark
+```
+
+---
 
 This repository is the **OSS Community Edition** (Apache-2.0): the complete single-node
 engine. See [`TechSpec/`](TechSpec/) for the canonical design:
@@ -106,8 +133,15 @@ query ─► catalog ─►├──────────── Source fan-ou
     selectivity — so selective filtered queries get **exact recall** instead of the
     post-filter collapse. `explain()` reports the chosen strategy. **"One cost model" —
     the last conceptual piece of the thesis.**
+  - ✅ **Mutations + compaction**: `Database::delete` / `update` write through the engine at
+    a fresh LSN, so the global newest-version-wins resolver suppresses the old copy even when
+    it lives in a flushed segment (`update` reconstructs the full row from whichever source
+    holds it). `Database::compact` merges every segment + the memtable into one fresh,
+    fully-reindexed segment, physically dropping tombstones — crash-safe (fsync segment →
+    atomic manifest swap → WAL truncate → unlink old files).
   - Next (refinements): histogram-based selectivity (avoid the scan), explicit
-    transactions, and a DataFusion swap for SQL + the relational tail.
+    transactions, background compaction scheduling, and a DataFusion swap for SQL + the
+    relational tail.
 
 - **`crates/ll-cost`** — the cost model.
   - ✅ Equi-height `Histogram` for scalar selectivity estimation (±0.02 on uniform data).

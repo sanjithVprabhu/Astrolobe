@@ -4,7 +4,7 @@ version = 4
 
 [[package]]
 name = "ll-bench"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-engine",
  "ll-format",
@@ -14,18 +14,18 @@ dependencies = [
 
 [[package]]
 name = "ll-catalog"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ll-cost"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-index",
 ]
 
 [[package]]
 name = "ll-engine"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-format",
  "ll-graph",
@@ -36,25 +36,25 @@ dependencies = [
 
 [[package]]
 name = "ll-format"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "ll-graph"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-format",
 ]
 
 [[package]]
 name = "ll-index"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-format",
 ]
 
 [[package]]
 name = "ll-query"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-catalog",
  "ll-cost",
@@ -67,14 +67,14 @@ dependencies = [
 
 [[package]]
 name = "ll-text"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-format",
 ]
 
 [[package]]
 name = "ll-wal"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ll-format",
 ]
