@@ -16,6 +16,7 @@
 //! and delete, and no cross-tenant data path to get wrong.
 
 pub mod audit;
+pub mod backup;
 pub mod control;
 pub mod tenant;
 
@@ -54,6 +55,8 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tenants/{id}/keys", post(add_key))
         .route("/v1/tenants/{id}/suspend", post(suspend))
         .route("/v1/tenants/{id}/activate", post(activate))
+        .route("/v1/tenants/{id}/backups", post(backup_tenant).get(list_backups))
+        .route("/v1/tenants/{id}/restore", post(restore_tenant))
         .route("/v1/audit", get(get_audit))
         .route("/metrics", get(get_metrics))
         .layer(middleware::from_fn_with_state(state.clone(), admin_auth))
@@ -251,6 +254,28 @@ async fn suspend(State(state): State<AppState>, Path(id): Path<String>) -> Resul
 async fn activate(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<serde_json::Value>, AppError> {
     state.set_suspended(&id, false).await?;
     Ok(Json(serde_json::json!({ "suspended": false })))
+}
+
+async fn backup_tenant(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<backup::BackupInfo>, AppError> {
+    Ok(Json(state.backup_tenant(&id).await?))
+}
+
+async fn list_backups(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<Vec<backup::BackupInfo>>, AppError> {
+    Ok(Json(state.list_backups(&id).await?))
+}
+
+#[derive(Debug, Deserialize)]
+struct RestoreRequest {
+    name: String,
+}
+
+async fn restore_tenant(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Json(body): Json<RestoreRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    state.restore_tenant(&id, &body.name).await?;
+    Ok(Json(serde_json::json!({ "restored": true, "backup": body.name })))
 }
 
 // --- Data plane (tenant-scoped) ------------------------------------------------------------

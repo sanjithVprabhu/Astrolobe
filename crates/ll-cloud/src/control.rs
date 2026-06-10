@@ -19,6 +19,7 @@ use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
 use crate::audit::{Audit, AuditEntry};
+use crate::backup::{self, BackupInfo};
 
 use crate::tenant::{
     KeyEntry, KeyInfo, Provisioned, Quota, Role, Tenant, TenantMeta, TenantRecord, TenantView, TokenBucket,
@@ -154,6 +155,50 @@ impl ControlPlane {
     /// The most recent `limit` audit entries (newest last).
     pub fn audit_recent(&self, limit: usize) -> Vec<AuditEntry> {
         crate::audit::read_recent(self.root.join("audit.log"), limit)
+    }
+
+    /// Snapshot a tenant's database into a gzipped tarball under `<root>/backups/<id>/`. The DB
+    /// is flushed and write-locked for the duration so the archive is a consistent state.
+    pub async fn backup_tenant(&self, id: &str) -> Result<BackupInfo, AppError> {
+        let tenant = self.require(id).await?;
+        let dir = self.root.join("backups").join(id);
+        std::fs::create_dir_all(&dir).map_err(AppError::from)?;
+        let ts = crate::audit::now_ms();
+        let name = format!("{ts}.tar.gz");
+        let out = dir.join(&name);
+        {
+            let mut db = tenant.db.write().await;
+            db.flush().map_err(AppError::from)?;
+            backup::snapshot(&tenant.dir, &out).map_err(AppError::from)?;
+        }
+        let size_bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+        Ok(BackupInfo { name, size_bytes, ts_ms: ts })
+    }
+
+    /// List a tenant's backups (newest first).
+    pub async fn list_backups(&self, id: &str) -> Result<Vec<BackupInfo>, AppError> {
+        self.require(id).await?;
+        Ok(backup::list(&self.root.join("backups").join(id)))
+    }
+
+    /// Restore a tenant's database from a named backup, replacing its current data. The DB is
+    /// write-locked, the directory is re-extracted from the archive, and the database reopened.
+    pub async fn restore_tenant(&self, id: &str, name: &str) -> Result<(), AppError> {
+        if name.contains('/') || name.contains("..") {
+            return Err(AppError::BadRequest("invalid backup name".into()));
+        }
+        let tenant = self.require(id).await?;
+        let archive = self.root.join("backups").join(id).join(name);
+        if !archive.exists() {
+            return Err(AppError::NotFound(format!("no such backup: {name}")));
+        }
+        let mut g = tenant.db.write().await;
+        backup::restore(&archive, &tenant.dir).map_err(AppError::from)?;
+        let reopened = Database::open(&tenant.dir).map_err(AppError::from)?;
+        let rows = reopened.live_row_count() as u64;
+        *g = reopened;
+        tenant.rows.store(rows, Ordering::Relaxed);
+        Ok(())
     }
 
     /// Attach a provider-level LLM backend (enables `/nl` for all tenants).

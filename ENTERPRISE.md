@@ -55,6 +55,9 @@ curl -sXPOST localhost:8080/v1/tables/docs/query -H "authorization: Bearer $TKEY
 | POST | `/v1/tenants/{id}/keys` | issue an additional API key `{role?}` (read/write/admin) |
 | POST | `/v1/tenants/{id}/suspend` | block the tenant's data-plane access (403) |
 | POST | `/v1/tenants/{id}/activate` | re-enable a suspended tenant |
+| POST | `/v1/tenants/{id}/backups` | snapshot the tenant → a `.tar.gz` backup |
+| GET | `/v1/tenants/{id}/backups` | list a tenant's backups |
+| POST | `/v1/tenants/{id}/restore` | restore from `{name}` (replaces current data) |
 | GET | `/v1/audit?limit=N` | read the most recent audit entries |
 | GET | `/metrics` | Prometheus exposition (per-tenant counters) |
 
@@ -130,10 +133,18 @@ the data-plane actor is a key **fingerprint**, never the key. Reads aren't audit
 scraper at it with a bearer token. Set `LL_ACCESS_LOG` to emit a structured JSON access-log
 line per request to stderr (`{ts_ms, plane, tenant, method, path, status, latency_ms}`).
 
+## Backup & restore
+
+`POST /v1/tenants/{id}/backups` flushes the tenant DB, write-locks it, and snapshots its
+directory into a single gzipped tarball under `<root>/backups/{id}/<ts>.tar.gz`. `restore`
+replaces the tenant's data from a named backup and reopens the database. A single tarball is
+exactly what object storage wants — `aws s3 cp <backup>.tar.gz s3://…` (or a sidecar watching
+the backups dir) ships it off-box, keeping the database itself dependency-free.
+
 ## Not yet (roadmap)
 
 - mTLS, encryption at rest.
-- Backup/restore to object storage (per-tenant snapshots).
+- Native object-storage upload (today: a single tarball ready to `s3 cp`/sync).
 - Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
 
 ## Done
@@ -146,4 +157,5 @@ line per request to stderr (`{ts_ms, plane, tenant, method, path, status, latenc
 - ✅ Usage metering (per-tenant request counters).
 - ✅ Audit log (append-only, global, `GET /v1/audit`).
 - ✅ Observability: Prometheus `/metrics` + optional structured access logging.
+- ✅ Per-tenant backup & restore (single `.tar.gz` snapshot, object-storage-ready).
 - ✅ Suspend/activate; restart-safe registry.

@@ -18,3 +18,5 @@ TechSpec/claudeAITelemetry
 
 # ll-cloud local data dir
 /llcloud
+
+# ll-cloud backups staging dir (under llcloud, already ignored)

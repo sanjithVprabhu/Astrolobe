@@ -348,6 +348,42 @@ async fn metrics_endpoint_exposes_prometheus_text() {
 }
 
 #[tokio::test]
+async fn backup_then_restore_recovers_data() {
+    let dir = root("backup");
+    let app = app(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+    let (_s, b) = call(&app, "POST", "/v1/tables/t/rows", Some(&k), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await;
+    let id = b["row_id"].as_u64().unwrap();
+
+    // Snapshot the tenant (admin).
+    let (s, b) = call(&app, "POST", "/v1/tenants/acme/backups", Some("adm"), None).await;
+    assert_eq!(s, StatusCode::OK, "backup: {b}");
+    let name = b["name"].as_str().unwrap().to_string();
+    assert!(name.ends_with(".tar.gz"));
+
+    // Mutate after the backup: delete the row.
+    assert!(call(&app, "DELETE", &format!("/v1/tables/t/rows/{id}"), Some(&k), None).await.1["applied"].as_bool().unwrap());
+    let (_s, b) = call(&app, "POST", "/v1/tables/t/query", Some(&k), Some(json!({"k":5,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+    assert_eq!(b["results"].as_array().unwrap().len(), 0, "row should be gone after delete");
+
+    // List shows the backup.
+    let (_s, b) = call(&app, "GET", "/v1/tenants/acme/backups", Some("adm"), None).await;
+    assert_eq!(b.as_array().unwrap().len(), 1, "backup should be listed: {b}");
+
+    // Restore brings the row back.
+    let (s, b) = call(&app, "POST", "/v1/tenants/acme/restore", Some("adm"), Some(json!({"name": name}))).await;
+    assert_eq!(s, StatusCode::OK, "restore: {b}");
+    let (_s, b) = call(&app, "POST", "/v1/tables/t/query", Some(&k), Some(json!({"k":5,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+    assert_eq!(b["results"].as_array().unwrap().len(), 1, "row should be restored: {b}");
+    assert_eq!(b["results"][0]["row_id"].as_u64().unwrap(), id);
+
+    // A restore with a traversal name is rejected.
+    let (s, _) = call(&app, "POST", "/v1/tenants/acme/restore", Some("adm"), Some(json!({"name":"../../etc"}))).await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn delete_tenant_revokes_its_key() {
     let dir = root("del");
     let app = app(&dir, Some("adm"));
