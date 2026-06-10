@@ -265,6 +265,27 @@ async fn embed_on_insert_stores_a_vector() {
 }
 
 #[tokio::test]
+async fn semantic_dimension_mismatch_is_400() {
+    // Embedder produces 2-d vectors, but the column is declared 3-d → clear 400, not a silent
+    // empty result.
+    let state = AppState::new(fresh_db("semdim"), vec![]).with_embedder(Arc::new(MockEmbedder(vec![1.0, 0.0])));
+    let app = router(state);
+    call(&app, "POST", "/v1/tables", None, Some(json!({"name":"d","columns":[{"name":"e","kind":"vector","dim":3}]}))).await;
+    let (status, body) = call(&app, "POST", "/v1/tables/d/query", None, Some(json!({"k":1,"semantic":{"col":"e","text":"x"}}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body["error"].as_str().unwrap().contains("3-dimensional"), "unhelpful error: {body}");
+}
+
+#[tokio::test]
+async fn embed_on_insert_dimension_mismatch_is_400() {
+    let state = AppState::new(fresh_db("insdim"), vec![]).with_embedder(Arc::new(MockEmbedder(vec![1.0, 0.0])));
+    let app = router(state);
+    call(&app, "POST", "/v1/tables", None, Some(json!({"name":"d","columns":[{"name":"e","kind":"vector","dim":3}]}))).await;
+    let (status, _) = call(&app, "POST", "/v1/tables/d/rows", None, Some(json!({"values":{"e":{"type":"embed","value":"x"}}}))).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
 async fn semantic_without_embedder_is_503() {
     let app = app_with_keys("sem503", vec![]);
     call(&app, "POST", "/v1/tables", None, Some(json!({"name":"d","columns":[{"name":"e","kind":"vector","dim":2}]}))).await;

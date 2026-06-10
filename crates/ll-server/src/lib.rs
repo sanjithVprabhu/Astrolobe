@@ -180,7 +180,7 @@ async fn insert_row(
     Path(table): Path<String>,
     Json(mut body): Json<RowRequest>,
 ) -> Result<Json<InsertResponse>, AppError> {
-    resolve_row_embeds(&state, &mut body.values).await?;
+    resolve_row_embeds(&state, &table, &mut body.values).await?;
     let pairs = to_value_pairs(body);
     let vals: Vec<(&str, Value)> = pairs.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
     let mut db = state.db.write().await;
@@ -193,7 +193,7 @@ async fn update_row(
     Path((table, id)): Path<(String, u64)>,
     Json(mut body): Json<RowRequest>,
 ) -> Result<Json<MutateResponse>, AppError> {
-    resolve_row_embeds(&state, &mut body.values).await?;
+    resolve_row_embeds(&state, &table, &mut body.values).await?;
     let pairs = to_value_pairs(body);
     let vals: Vec<(&str, Value)> = pairs.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
     let mut db = state.db.write().await;
@@ -201,10 +201,50 @@ async fn update_row(
     Ok(Json(MutateResponse { applied }))
 }
 
+/// The declared dimension of vector column `name`, or `None` if it isn't a vector column.
+fn vector_dim(cols: &[(String, ColumnKind)], name: &str) -> Option<u16> {
+    cols.iter().find(|(n, _)| n == name).and_then(|(_, k)| match k {
+        ColumnKind::Vector(d) => Some(*d),
+        _ => None,
+    })
+}
+
+/// Snapshot a table's columns (drops the read lock before any network/embed await).
+async fn table_columns(state: &AppState, table: &str) -> Result<Vec<(String, ColumnKind)>, AppError> {
+    let db = state.db.read().await;
+    db.columns(table).ok_or_else(|| AppError::NotFound(format!("no such table: {table}")))
+}
+
+/// Pre-embed check: the target must be a vector column (so we don't spend a paid embed call on
+/// an `embed`/`semantic` request aimed at a non-vector column). Returns its declared dimension.
+fn require_vector_col(cols: &[(String, ColumnKind)], col: &str) -> Result<u16, AppError> {
+    vector_dim(cols, col).ok_or_else(|| {
+        AppError::BadRequest(format!(
+            "`{col}` is not a vector column; `embed`/`semantic` only apply to vector columns"
+        ))
+    })
+}
+
+/// Post-embed dimension guard: an embedded vector's length must match its target column's
+/// declared dimension, or the vector index would silently ignore it (wrong-length vectors are
+/// dropped), making semantic search mysteriously return nothing. We turn that silent failure
+/// into a clear 400.
+fn check_dim(col: &str, want: u16, got: usize) -> Result<(), AppError> {
+    if want as usize != got {
+        return Err(AppError::BadRequest(format!(
+            "embedder produced {got}-dimensional vectors but column `{col}` is {want}-dimensional — \
+             set LL_EMBED_MODEL to a model whose output dimension is {want}"
+        )));
+    }
+    Ok(())
+}
+
 /// Replace any `{"type":"embed","value":"text"}` row values with the embedded vector, in one
-/// batched embedder call. No-op if the row has no embed values.
+/// batched embedder call. No-op if the row has no embed values. Validates each embedded
+/// vector's dimension against its target column.
 async fn resolve_row_embeds(
     state: &AppState,
+    table: &str,
     values: &mut std::collections::HashMap<String, ApiValue>,
 ) -> Result<(), AppError> {
     let mut cols: Vec<String> = Vec::new();
@@ -218,23 +258,31 @@ async fn resolve_row_embeds(
     if texts.is_empty() {
         return Ok(());
     }
+    let schema = table_columns(state, table).await?;
+    // Validate every target is a vector column *before* paying for the embed batch.
+    let wants: Vec<u16> = cols.iter().map(|c| require_vector_col(&schema, c)).collect::<Result<_, _>>()?;
     let vectors = state.embed_many(texts).await?;
-    for (col, vec) in cols.into_iter().zip(vectors) {
+    for ((col, want), vec) in cols.into_iter().zip(wants).zip(vectors) {
+        check_dim(&col, want, vec.len())?;
         values.insert(col, ApiValue::Vector(vec));
     }
     Ok(())
 }
 
 /// If the query carries a `semantic` clause, embed its text into the `vector` clause. Errors
-/// if both are set (ambiguous) or no embedder is configured.
-async fn resolve_semantic(state: &AppState, req: &mut QueryRequest) -> Result<(), AppError> {
+/// if both are set (ambiguous), no embedder is configured, or the embedding's dimension does
+/// not match the target column.
+async fn resolve_semantic(state: &AppState, table: &str, req: &mut QueryRequest) -> Result<(), AppError> {
     let Some(sem) = req.semantic.take() else {
         return Ok(());
     };
     if req.vector.is_some() {
         return Err(AppError::BadRequest("provide either `vector` or `semantic`, not both".into()));
     }
+    let schema = table_columns(state, table).await?;
+    let want = require_vector_col(&schema, &sem.col)?; // reject before paying for the embed
     let query = state.embed_one(sem.text).await?;
+    check_dim(&sem.col, want, query.len())?;
     req.vector = Some(VectorClause { col: sem.col, query });
     Ok(())
 }
@@ -253,7 +301,7 @@ async fn query(
     Path(table): Path<String>,
     Json(mut body): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, AppError> {
-    resolve_semantic(&state, &mut body).await?;
+    resolve_semantic(&state, &table, &mut body).await?;
     let q = body.to_hybrid().map_err(AppError::BadRequest)?;
     let db = state.db.read().await;
     let results = db
@@ -269,7 +317,7 @@ async fn explain(
     Path(table): Path<String>,
     Json(mut body): Json<QueryRequest>,
 ) -> Result<Json<ExplainResponse>, AppError> {
-    resolve_semantic(&state, &mut body).await?;
+    resolve_semantic(&state, &table, &mut body).await?;
     let q = body.to_hybrid().map_err(AppError::BadRequest)?;
     let db = state.db.read().await;
     let plan = db.explain(&table, &q)?;
@@ -302,7 +350,7 @@ async fn nl_query(
         .map_err(AppError::Internal)?;
     let mut req: QueryRequest = serde_json::from_value(compiled.clone())
         .map_err(|e| AppError::Internal(format!("model produced an invalid query: {e}")))?;
-    resolve_semantic(&state, &mut req).await?;
+    resolve_semantic(&state, &table, &mut req).await?;
     let q = req.to_hybrid().map_err(AppError::BadRequest)?;
 
     let db = state.db.read().await;

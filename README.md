@@ -395,7 +395,10 @@ curl -XPOST localhost:8080/v1/tables/docs/query -H 'authorization: Bearer secret
 
 With an embedder configured, `/nl` also gains a `semantic` clause, so "papers *about* X" maps
 to vector similarity, not just keyword match. The embedding model must produce vectors matching
-the column's dimension.
+the column's dimension — the server **enforces** this: a mismatch (or `embed`/`semantic` aimed
+at a non-vector column) returns a clear `400`, rather than silently dropping the vector and
+returning nothing. Set `LL_EMBED_MODEL` so its output dimension equals the column's `dim`
+(`voyage-3-lite` → 512, `voyage-3` → 1024, OpenAI `text-embedding-3-small` → 1536).
 
 ### Docker
 
