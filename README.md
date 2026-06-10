@@ -333,6 +333,33 @@ no joins, BM25 fusion, or traversal. The real-world alternative is Postgres + Qd
 engine + a graph store joined in application code — with no cross-store consistency and no
 read-your-writes. LL does it over one substrate, one WAL, one MVCC model.
 
+## Run it as a server
+
+LL embeds as a Rust library, but `ll-server` exposes a single-node database over HTTP/JSON —
+the same engine, reachable over the wire (the managed-cloud entry point):
+
+```sh
+LL_API_KEYS=secret LL_DATA_DIR=./lldata cargo run --release -p ll-server
+# listens on 127.0.0.1:8080 (override with LL_BIND); open mode if LL_API_KEYS is unset
+```
+
+```sh
+# create a table, insert a row, run a hybrid query
+curl -XPOST localhost:8080/v1/tables -H 'authorization: Bearer secret' -H 'content-type: application/json' \
+  -d '{"name":"docs","columns":[{"name":"embedding","kind":"vector","dim":2},{"name":"body","kind":"text"},{"name":"year","kind":"i64"}]}'
+
+curl -XPOST localhost:8080/v1/tables/docs/rows -H 'authorization: Bearer secret' -H 'content-type: application/json' \
+  -d '{"values":{"embedding":{"type":"vector","value":[0,0]},"body":{"type":"utf8","value":"alpha diffusion"},"year":{"type":"i64","value":2021}}}'
+
+curl -XPOST localhost:8080/v1/tables/docs/query -H 'authorization: Bearer secret' -H 'content-type: application/json' \
+  -d '{"k":5,"vector":{"col":"embedding","query":[0,0]},"text":{"col":"body","query":"diffusion"},"filters":[{"col":"year","op":"ge","value":{"type":"i64","value":2019}}]}'
+```
+
+Endpoints (all under `/v1`, bearer-auth except `/health`): `POST /tables`, `POST|PATCH|DELETE
+/tables/{t}/rows[/{id}]`, `POST /tables/{t}/query`, `POST /tables/{t}/explain`, `POST
+/admin/flush`, `POST /admin/compact`. TLS and per-tenant isolation are reverse-proxy / later
+concerns; gRPC and a SQL/NL frontend are planned on top of the same `Database`.
+
 ## Build
 
 ```sh

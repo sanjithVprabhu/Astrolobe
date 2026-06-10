@@ -12,3 +12,6 @@ __pycache__/
 
 # Private brainstorm transcript — never publish
 TechSpec/claudeAITelemetry
+
+# ll-server local data dir
+/lldata

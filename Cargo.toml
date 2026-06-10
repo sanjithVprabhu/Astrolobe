@@ -11,6 +11,7 @@ members = [
     "crates/ll-query",
     "crates/ll-catalog",
     "crates/ll-bench",
+    "crates/ll-server",
 ]
 
 [workspace.package]
