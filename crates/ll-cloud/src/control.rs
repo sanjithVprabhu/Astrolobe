@@ -18,7 +18,9 @@ use ll_server::nl::LlmClient;
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::tenant::{KeyEntry, KeyInfo, Provisioned, Quota, Role, Tenant, TenantMeta, TenantRecord, TenantView};
+use crate::tenant::{
+    KeyEntry, KeyInfo, Provisioned, Quota, Role, Tenant, TenantMeta, TenantRecord, TenantView, TokenBucket,
+};
 
 /// SHA-256 (hex) of an API key. Keys are 192-bit random, so a fast cryptographic hash is the
 /// right primitive (unlike low-entropy passwords, no slow KDF is needed).
@@ -65,6 +67,7 @@ impl ControlPlane {
             for k in &rec.keys {
                 key_index.insert(k.hash.clone(), (rec.id.clone(), k.role));
             }
+            let bucket = std::sync::Mutex::new(TokenBucket::from_quota(&rec.quota));
             tenants.insert(
                 rec.id.clone(),
                 Arc::new(Tenant {
@@ -73,6 +76,8 @@ impl ControlPlane {
                     db: Arc::new(RwLock::new(db)),
                     meta: RwLock::new(TenantMeta { keys: rec.keys, quota: rec.quota, suspended: rec.suspended }),
                     rows: AtomicU64::new(rows),
+                    requests: AtomicU64::new(0),
+                    bucket,
                 }),
             );
         }
@@ -153,6 +158,8 @@ impl ControlPlane {
             db: Arc::new(RwLock::new(db)),
             meta: RwLock::new(TenantMeta { keys: vec![KeyEntry { hash: hash.clone(), role }], quota, suspended: false }),
             rows: AtomicU64::new(0),
+            requests: AtomicU64::new(0),
+            bucket: std::sync::Mutex::new(TokenBucket::from_quota(&quota)),
         });
         tenants.insert(id.clone(), tenant.clone());
         drop(tenants);
@@ -231,6 +238,7 @@ impl ControlPlane {
             suspended: m.suspended,
             rows: t.rows.load(Ordering::Relaxed),
             tables,
+            requests: t.requests.load(Ordering::Relaxed),
         }
     }
 

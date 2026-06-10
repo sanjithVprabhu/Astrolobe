@@ -72,11 +72,26 @@ tenants and billed via usage — configured with `ANTHROPIC_API_KEY` / `ANTHROPI
 tenant's database and grounded in that tenant's schema. If a backend isn't configured, the
 relevant feature returns `503`.
 
-## Quotas
+## Quotas & rate limiting
 
 Per-tenant `max_tables` and `max_rows` (`0` = unlimited). `max_tables` is checked exactly
-against the catalog; `max_rows` is tracked as a live counter (incremented on insert, decremented
-on delete) recomputed from the database at boot. Exceeding either returns `403`.
+against the catalog; `max_rows` is a live counter (incremented on insert, decremented on
+delete) recomputed at boot. Exceeding either returns `403`.
+
+`rate_per_sec` + `burst` drive a per-tenant **token bucket** over the data plane; exceeding it
+returns `429`. (`burst` defaults to `rate_per_sec` when unset; `0` rate = unlimited.)
+
+```sh
+curl -sXPOST localhost:8080/v1/tenants -H 'authorization: Bearer admin-secret' -H 'content-type: application/json' \
+  -d '{"id":"acme","quota":{"max_tables":50,"max_rows":1000000,"rate_per_sec":200,"burst":400}}'
+```
+
+## Usage metering
+
+Each tenant accrues a `requests` counter (admitted data-plane requests), surfaced in the
+tenant view alongside `rows` and `tables`. These are the per-tenant usage signals for billing;
+the counters are in-memory and meant to be scraped/aggregated by an external metrics/billing
+system (durable per-event metering is not the database's job).
 
 ## Persistence & isolation
 
@@ -101,7 +116,7 @@ A tenant's bootstrap key (from `POST /v1/tenants`) is `admin`. Issue scoped keys
 ## Not yet (roadmap)
 
 - Audit logging, mTLS, encryption at rest.
-- Rate limiting, usage metering/billing hooks, Prometheus metrics.
+- Prometheus `/metrics` endpoint (scrape the per-tenant usage counters).
 - Backup/restore to object storage (per-tenant snapshots).
 - Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
 
@@ -111,4 +126,6 @@ A tenant's bootstrap key (from `POST /v1/tenants`) is `admin`. Issue scoped keys
 - ✅ API keys hashed at rest (SHA-256); shown once at issue, never recoverable.
 - ✅ Per-tenant NL + semantic search + embed-on-insert (provider-level backends).
 - ✅ Per-key RBAC (read/write/admin) enforced per route.
-- ✅ Quotas (`max_tables`, `max_rows`); suspend/activate; restart-safe registry.
+- ✅ Quotas (`max_tables`, `max_rows`) + per-tenant rate limiting (`429`).
+- ✅ Usage metering (per-tenant request counters).
+- ✅ Suspend/activate; restart-safe registry.

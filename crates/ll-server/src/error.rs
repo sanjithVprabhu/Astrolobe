@@ -17,6 +17,8 @@ pub enum AppError {
     NotFound(String),
     /// A resource already exists (e.g. a tenant id is taken).
     Conflict(String),
+    /// Rate limit exceeded.
+    TooManyRequests(String),
     /// A feature is not configured (e.g. NL queries with no LLM backend).
     Unavailable(String),
     /// An engine I/O error.
@@ -31,6 +33,7 @@ impl AppError {
             AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
             AppError::Conflict(m) => (StatusCode::CONFLICT, m),
+            AppError::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             AppError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
             AppError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         }

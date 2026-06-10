@@ -55,6 +55,12 @@ pub struct Quota {
     pub max_tables: u32,
     #[serde(default)]
     pub max_rows: u64,
+    /// Sustained data-plane requests/second (token-bucket refill rate). `0` = unlimited.
+    #[serde(default)]
+    pub rate_per_sec: u32,
+    /// Burst capacity (max tokens). Defaults to `rate_per_sec` when `0` and a rate is set.
+    #[serde(default)]
+    pub burst: u32,
 }
 
 impl Quota {
@@ -64,6 +70,46 @@ impl Quota {
     /// Whether `additional` more rows can be admitted given `current` live rows.
     pub fn rows_ok(&self, current: u64, additional: u64) -> bool {
         self.max_rows == 0 || current + additional <= self.max_rows
+    }
+}
+
+/// A simple token bucket for per-tenant rate limiting. `None` capacity = unlimited.
+#[derive(Debug)]
+pub struct TokenBucket {
+    capacity: f64,
+    refill_per_sec: f64,
+    tokens: f64,
+    last: std::time::Instant,
+    enabled: bool,
+}
+
+impl TokenBucket {
+    pub fn from_quota(q: &Quota) -> Self {
+        let enabled = q.rate_per_sec > 0;
+        let capacity = if q.burst > 0 { q.burst as f64 } else { q.rate_per_sec.max(1) as f64 };
+        TokenBucket {
+            capacity,
+            refill_per_sec: q.rate_per_sec as f64,
+            tokens: capacity,
+            last: std::time::Instant::now(),
+            enabled,
+        }
+    }
+
+    /// Try to consume one token at `now`; `true` if allowed.
+    pub fn try_take(&mut self, now: std::time::Instant) -> bool {
+        if !self.enabled {
+            return true;
+        }
+        let elapsed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        self.tokens = (self.tokens + elapsed * self.refill_per_sec).min(self.capacity);
+        if self.tokens >= 1.0 {
+            self.tokens -= 1.0;
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -96,7 +142,7 @@ pub struct Provisioned {
     pub quota: Quota,
 }
 
-/// A live tenant: its isolated database plus mutable metadata and a live-row counter.
+/// A live tenant: its isolated database plus mutable metadata, counters, and a rate limiter.
 pub struct Tenant {
     pub id: String,
     pub dir: PathBuf,
@@ -105,9 +151,19 @@ pub struct Tenant {
     /// Live (non-deleted) row count across all tables, for the `max_rows` quota. Recomputed
     /// from the database at boot, then maintained incrementally on insert/delete.
     pub rows: AtomicU64,
+    /// Total data-plane requests served (usage metering; in-memory, scraped via metrics).
+    pub requests: AtomicU64,
+    /// Per-tenant token-bucket rate limiter.
+    pub bucket: std::sync::Mutex<TokenBucket>,
 }
 
 impl Tenant {
+    /// Consume one rate-limit token; `true` if the request is allowed.
+    pub fn allow_request(&self) -> bool {
+        let now = std::time::Instant::now();
+        self.bucket.lock().map(|mut b| b.try_take(now)).unwrap_or(true)
+    }
+
     /// Snapshot the persisted record (for writing the registry).
     pub async fn record(&self) -> TenantRecord {
         let m = self.meta.read().await;
@@ -132,6 +188,7 @@ pub struct TenantView {
     pub suspended: bool,
     pub rows: u64,
     pub tables: usize,
+    pub requests: u64,
 }
 
 #[derive(Debug, Serialize)]

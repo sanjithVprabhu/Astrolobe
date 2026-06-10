@@ -270,6 +270,26 @@ async fn rbac_roles_are_enforced() {
 }
 
 #[tokio::test]
+async fn rate_limit_returns_429_and_meters_requests() {
+    let dir = root("rate");
+    let app = app(&dir, Some("adm"));
+    // burst=2, refill 1/s: the first two requests pass, the third (within microseconds) is
+    // throttled before refill matters.
+    let k = provision(&app, Some("adm"), "acme", json!({"rate_per_sec": 1, "burst": 2})).await;
+
+    let (s1, _) = call(&app, "GET", "/v1/tables/nope/schema", Some(&k), None).await;
+    let (s2, _) = call(&app, "GET", "/v1/tables/nope/schema", Some(&k), None).await;
+    let (s3, _) = call(&app, "GET", "/v1/tables/nope/schema", Some(&k), None).await;
+    assert_eq!(s1, StatusCode::NOT_FOUND); // allowed; table just doesn't exist
+    assert_eq!(s2, StatusCode::NOT_FOUND);
+    assert_eq!(s3, StatusCode::TOO_MANY_REQUESTS, "3rd request should be rate-limited");
+
+    // Metering: only the two admitted requests are counted (throttled ones aren't).
+    let (_s, b) = call(&app, "GET", "/v1/tenants/acme", Some("adm"), None).await;
+    assert_eq!(b["requests"], 2, "request meter: {b}");
+}
+
+#[tokio::test]
 async fn delete_tenant_revokes_its_key() {
     let dir = root("del");
     let app = app(&dir, Some("adm"));

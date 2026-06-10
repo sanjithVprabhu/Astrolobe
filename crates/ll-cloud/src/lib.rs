@@ -93,6 +93,10 @@ async fn tenant_auth(State(state): State<AppState>, mut req: Request, next: Next
     if tenant.meta.read().await.suspended {
         return Err(AppError::Forbidden("tenant is suspended".into()));
     }
+    if !tenant.allow_request() {
+        return Err(AppError::TooManyRequests("rate limit exceeded".into()));
+    }
+    tenant.requests.fetch_add(1, std::sync::atomic::Ordering::Relaxed); // usage metering
     req.extensions_mut().insert(tenant);
     req.extensions_mut().insert(role);
     Ok(next.run(req).await)
