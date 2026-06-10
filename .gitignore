@@ -20,3 +20,10 @@ TechSpec/claudeAITelemetry
 /llcloud
 
 # ll-cloud backups staging dir (under llcloud, already ignored)
+
+# deploy: secrets and IaC state (never commit)
+deploy/.env
+**/.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars

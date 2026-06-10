@@ -1,0 +1,5 @@
+# Caddy auto-provisions and renews a Let's Encrypt certificate for $DOMAIN, terminates TLS,
+# and reverse-proxies to ll-cloud. Point an A record at the VM's public IP first.
+{$DOMAIN} {
+	reverse_proxy ll-cloud:8080
+}

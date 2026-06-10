@@ -1,0 +1,44 @@
+# Simplest production-ish deploy: ll-cloud behind Caddy (automatic HTTPS).
+# On any VM with Docker:  cp .env.example .env && edit it, then `docker compose up -d`.
+#
+# Caddy terminates TLS for $DOMAIN and proxies to ll-cloud; ll-cloud is never exposed directly.
+services:
+  ll-cloud:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: always
+    environment:
+      LL_BIND: 0.0.0.0:8080
+      LL_ADMIN_KEY: ${LL_ADMIN_KEY:?set LL_ADMIN_KEY in .env}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      ANTHROPIC_MODEL: ${ANTHROPIC_MODEL:-}
+      LL_EMBED_KEY: ${LL_EMBED_KEY:-}
+      LL_EMBED_URL: ${LL_EMBED_URL:-}
+      LL_EMBED_MODEL: ${LL_EMBED_MODEL:-}
+      LL_ACCESS_LOG: ${LL_ACCESS_LOG:-1}
+    volumes:
+      - ll-data:/data
+    # No published ports — only Caddy reaches it over the internal network.
+    expose:
+      - "8080"
+
+  caddy:
+    image: caddy:2
+    restart: always
+    depends_on:
+      - ll-cloud
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      DOMAIN: ${DOMAIN:?set DOMAIN in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+
+volumes:
+  ll-data:
+  caddy-data:
+  caddy-config:

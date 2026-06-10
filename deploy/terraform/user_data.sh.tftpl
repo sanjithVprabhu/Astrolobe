@@ -1,0 +1,78 @@
+#!/bin/bash
+# Bootstrap: Docker, mount the data volume, run ll-cloud behind Caddy (TLS), and sync backups
+# to S3 on a timer. Rendered by Terraform — ${...} are template variables, not shell.
+set -euxo pipefail
+
+dnf install -y docker
+systemctl enable --now docker
+
+# --- Data volume: wait for the extra EBS disk, format once, mount at /data persistently ------
+# On Nitro instances the attached /dev/sdf surfaces as /dev/nvme1n1. Adjust if your instance
+# family differs.
+while [ ! -e /dev/nvme1n1 ]; do sleep 3; done
+DATA_DEV=/dev/nvme1n1
+if ! blkid "$DATA_DEV"; then
+  mkfs.xfs "$DATA_DEV"
+fi
+mkdir -p /data
+grep -q "$DATA_DEV" /etc/fstab || echo "$DATA_DEV /data xfs defaults,nofail 0 2" >> /etc/fstab
+mount -a
+
+# --- Run ll-cloud + Caddy on a private docker network -----------------------------------------
+docker network create ll || true
+
+docker rm -f ll-cloud || true
+docker run -d --name ll-cloud --restart always --network ll \
+  -v /data:/data \
+  -e LL_BIND=0.0.0.0:8080 \
+  -e LL_ADMIN_KEY='${admin_key}' \
+  -e ANTHROPIC_API_KEY='${anthropic_api_key}' \
+  -e ANTHROPIC_MODEL='${anthropic_model}' \
+  -e LL_EMBED_KEY='${embed_key}' \
+  -e LL_EMBED_URL='${embed_url}' \
+  -e LL_EMBED_MODEL='${embed_model}' \
+  -e LL_ACCESS_LOG=1 \
+  '${image}'
+
+# Caddy terminates TLS for the domain and proxies to ll-cloud.
+mkdir -p /etc/caddy
+cat > /etc/caddy/Caddyfile <<EOF
+${domain} {
+    reverse_proxy ll-cloud:8080
+}
+EOF
+
+docker rm -f caddy || true
+docker run -d --name caddy --restart always --network ll \
+  -p 80:80 -p 443:443 \
+  -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+  -v caddy_data:/data -v caddy_config:/config \
+  caddy:2
+
+# --- Backup sync to S3 every 15 minutes (instance IAM role grants access) ---------------------
+cat > /usr/local/bin/ll-backup-sync.sh <<EOF
+#!/bin/bash
+aws s3 sync /data/backups s3://${backups_bucket}/backups --region ${region}
+EOF
+chmod +x /usr/local/bin/ll-backup-sync.sh
+
+cat > /etc/systemd/system/ll-backup-sync.service <<EOF
+[Unit]
+Description=Sync ll-cloud backups to S3
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/ll-backup-sync.sh
+EOF
+
+cat > /etc/systemd/system/ll-backup-sync.timer <<EOF
+[Unit]
+Description=Run ll-cloud backup sync every 15 minutes
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+[Install]
+WantedBy=timers.target
+EOF
+
+systemctl daemon-reload
+systemctl enable --now ll-backup-sync.timer
