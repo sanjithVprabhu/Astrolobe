@@ -1,0 +1,164 @@
+//! Multi-tenant control-plane tests: admin auth, tenant isolation, quotas, and restart
+//! persistence — driven in-process via `tower::oneshot`.
+
+use axum::body::Body;
+use axum::http::{Request, StatusCode};
+use axum::Router;
+use http_body_util::BodyExt;
+use ll_cloud::control::ControlPlane;
+use ll_cloud::router;
+use serde_json::{json, Value};
+use std::sync::Arc;
+use tower::ServiceExt;
+
+fn root(tag: &str) -> std::path::PathBuf {
+    let d = std::env::temp_dir().join(format!("ll_cloud_{tag}_{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn app(dir: &std::path::Path, admin: Option<&str>) -> Router {
+    let cp = ControlPlane::open(dir, admin.map(|s| s.to_string())).unwrap();
+    router(Arc::new(cp))
+}
+
+async fn call(app: &Router, method: &str, uri: &str, key: Option<&str>, body: Option<Value>) -> (StatusCode, Value) {
+    let mut req = Request::builder().method(method).uri(uri);
+    if let Some(k) = key {
+        req = req.header("authorization", format!("Bearer {k}"));
+    }
+    let req = match body {
+        Some(b) => req
+            .header("content-type", "application/json")
+            .body(Body::from(serde_json::to_vec(&b).unwrap()))
+            .unwrap(),
+        None => req.body(Body::empty()).unwrap(),
+    };
+    let resp = app.clone().oneshot(req).await.unwrap();
+    let status = resp.status();
+    let bytes = resp.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+}
+
+/// Provision a tenant via the admin plane and return its first API key.
+async fn provision(app: &Router, admin: Option<&str>, id: &str, quota: Value) -> String {
+    let (s, b) = call(app, "POST", "/v1/tenants", admin, Some(json!({"id": id, "quota": quota}))).await;
+    assert_eq!(s, StatusCode::OK, "provision {id}: {b}");
+    b["keys"][0].as_str().unwrap().to_string()
+}
+
+#[tokio::test]
+async fn control_plane_requires_the_admin_key() {
+    let dir = root("admin");
+    let app = app(&dir, Some("admin-secret"));
+
+    let (s, _) = call(&app, "POST", "/v1/tenants", None, Some(json!({"id":"acme"}))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED, "no admin key should be rejected");
+
+    let (s, _) = call(&app, "POST", "/v1/tenants", Some("wrong"), Some(json!({"id":"acme"}))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    let (s, _) = call(&app, "POST", "/v1/tenants", Some("admin-secret"), Some(json!({"id":"acme"}))).await;
+    assert_eq!(s, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn tenants_are_isolated_by_key() {
+    let dir = root("iso");
+    let app = app(&dir, Some("adm"));
+    let ka = provision(&app, Some("adm"), "alpha", json!({})).await;
+    let kb = provision(&app, Some("adm"), "bravo", json!({})).await;
+
+    // Tenant A creates a table and inserts a row. (A vector anchor is used to probe results —
+    // the executor ranks via an anchor, not filter-only scans.)
+    call(&app, "POST", "/v1/tables", Some(&ka), Some(json!({"name":"docs","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+    call(&app, "POST", "/v1/tables/docs/rows", Some(&ka), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await;
+
+    // Tenant B has no such table — its key sees a completely separate database.
+    let (s, _) = call(&app, "POST", "/v1/tables/docs/query", Some(&kb), Some(json!({"k":5,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "tenant B must not see tenant A's table");
+
+    // Tenant A does see it.
+    let (s, b) = call(&app, "POST", "/v1/tables/docs/query", Some(&ka), Some(json!({"k":5,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["results"].as_array().unwrap().len(), 1);
+
+    // A bogus key resolves to no tenant.
+    let (s, _) = call(&app, "POST", "/v1/tables/docs/query", Some("llk_bogus"), Some(json!({"k":1}))).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn quotas_are_enforced() {
+    let dir = root("quota");
+    let app = app(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "small", json!({"max_tables": 1, "max_rows": 2})).await;
+
+    // One table allowed, the second rejected.
+    let (s, _) = call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t1","columns":[{"name":"n","kind":"i64"}]}))).await;
+    assert_eq!(s, StatusCode::OK);
+    let (s, _) = call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t2","columns":[{"name":"n","kind":"i64"}]}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "table quota should block the 2nd table");
+
+    // Two rows allowed, the third rejected.
+    for _ in 0..2 {
+        let (s, _) = call(&app, "POST", "/v1/tables/t1/rows", Some(&k), Some(json!({"values":{"n":{"type":"i64","value":1}}}))).await;
+        assert_eq!(s, StatusCode::OK);
+    }
+    let (s, _) = call(&app, "POST", "/v1/tables/t1/rows", Some(&k), Some(json!({"values":{"n":{"type":"i64","value":1}}}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "row quota should block the 3rd row");
+}
+
+#[tokio::test]
+async fn suspend_blocks_then_activate_restores() {
+    let dir = root("suspend");
+    let app = app(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"n","kind":"i64"}]}))).await;
+
+    call(&app, "POST", "/v1/tenants/acme/suspend", Some("adm"), None).await;
+    let (s, _) = call(&app, "POST", "/v1/tables/t/rows", Some(&k), Some(json!({"values":{"n":{"type":"i64","value":1}}}))).await;
+    assert_eq!(s, StatusCode::FORBIDDEN, "suspended tenant must be blocked");
+
+    call(&app, "POST", "/v1/tenants/acme/activate", Some("adm"), None).await;
+    let (s, _) = call(&app, "POST", "/v1/tables/t/rows", Some(&k), Some(json!({"values":{"n":{"type":"i64","value":1}}}))).await;
+    assert_eq!(s, StatusCode::OK, "reactivated tenant should work again");
+}
+
+#[tokio::test]
+async fn registry_and_data_survive_restart() {
+    let dir = root("restart");
+    let k = {
+        let app = app(&dir, Some("adm"));
+        let k = provision(&app, Some("adm"), "acme", json!({})).await;
+        call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+        call(&app, "POST", "/v1/tables/t/rows", Some(&k), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await;
+        k
+    };
+
+    // Reopen the control plane from disk: the key still resolves, and the data is there.
+    let app2 = app(&dir, Some("adm"));
+    let (s, b) = call(&app2, "POST", "/v1/tables/t/query", Some(&k), Some(json!({"k":5,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+    assert_eq!(s, StatusCode::OK, "{b}");
+    assert_eq!(b["results"].as_array().unwrap().len(), 1, "row should survive restart: {b}");
+
+    // And the row count was recomputed at boot (quota baseline).
+    let (s, b) = call(&app2, "GET", "/v1/tenants/acme", Some("adm"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(b["rows"], 1, "boot row-count recompute: {b}");
+}
+
+#[tokio::test]
+async fn delete_tenant_revokes_its_key() {
+    let dir = root("del");
+    let app = app(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"n","kind":"i64"}]}))).await;
+
+    let (s, _) = call(&app, "DELETE", "/v1/tenants/acme", Some("adm"), None).await;
+    assert_eq!(s, StatusCode::OK);
+    // The key no longer resolves to any tenant.
+    let (s, _) = call(&app, "GET", "/v1/tables/t/schema", Some(&k), None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+}

@@ -11,8 +11,12 @@ pub enum AppError {
     BadRequest(String),
     /// Missing/invalid API key.
     Unauthorized,
+    /// Authenticated but not allowed (e.g. suspended tenant, quota exceeded).
+    Forbidden(String),
     /// Table/column/row not found.
     NotFound(String),
+    /// A resource already exists (e.g. a tenant id is taken).
+    Conflict(String),
     /// A feature is not configured (e.g. NL queries with no LLM backend).
     Unavailable(String),
     /// An engine I/O error.
@@ -24,7 +28,9 @@ impl AppError {
         match self {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "missing or invalid API key"),
+            AppError::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            AppError::Conflict(m) => (StatusCode::CONFLICT, m),
             AppError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
             AppError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         }

@@ -459,6 +459,20 @@ name = "ll-catalog"
 version = "0.1.0"
 
 [[package]]
+name = "ll-cloud"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "http-body-util",
+ "ll-query",
+ "ll-server",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "ll-cost"
 version = "0.1.0"
 dependencies = [

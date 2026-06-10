@@ -1,0 +1,237 @@
+//! The control plane: provision and resolve isolated tenants.
+//!
+//! Holds the tenant registry (id → tenant) and a key index (api key → tenant id) for O(1) auth
+//! resolution. Lifecycle operations (create/delete/add-key/suspend) mutate the in-memory maps
+//! and write the registry through to `tenants.json` atomically. Each tenant is a fully separate
+//! [`Database`] in its own directory, so isolation is structural, not a filter.
+
+use std::collections::HashMap;
+use std::io::{self, Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
+use ll_query::Database;
+use ll_server::error::AppError;
+use tokio::sync::RwLock;
+
+use crate::tenant::{Quota, Tenant, TenantMeta, TenantRecord, TenantView};
+
+const REGISTRY: &str = "tenants.json";
+
+pub struct ControlPlane {
+    root: PathBuf,
+    /// `None` means open admin mode (no admin key) — dev only.
+    admin_key: Option<String>,
+    tenants: RwLock<HashMap<String, Arc<Tenant>>>,
+    key_index: RwLock<HashMap<String, String>>, // api key -> tenant id
+}
+
+impl ControlPlane {
+    /// Open the control plane rooted at `root`: load the registry, reopen each tenant's
+    /// database, recompute live-row counts, and rebuild the key index.
+    pub fn open(root: impl AsRef<Path>, admin_key: Option<String>) -> io::Result<Self> {
+        let root = root.as_ref().to_path_buf();
+        std::fs::create_dir_all(root.join("tenants"))?;
+        let records: Vec<TenantRecord> = match std::fs::read(root.join(REGISTRY)) {
+            Ok(bytes) => serde_json::from_slice(&bytes).unwrap_or_default(),
+            Err(_) => Vec::new(),
+        };
+
+        let mut tenants = HashMap::new();
+        let mut key_index = HashMap::new();
+        for rec in records {
+            let dir = root.join("tenants").join(&rec.id);
+            let db = Database::open(&dir)?;
+            let rows = db.live_row_count() as u64;
+            for k in &rec.keys {
+                key_index.insert(k.clone(), rec.id.clone());
+            }
+            tenants.insert(
+                rec.id.clone(),
+                Arc::new(Tenant {
+                    id: rec.id,
+                    dir,
+                    db: Arc::new(RwLock::new(db)),
+                    meta: RwLock::new(TenantMeta { keys: rec.keys, quota: rec.quota, suspended: rec.suspended }),
+                    rows: AtomicU64::new(rows),
+                }),
+            );
+        }
+
+        Ok(ControlPlane {
+            root,
+            admin_key,
+            tenants: RwLock::new(tenants),
+            key_index: RwLock::new(key_index),
+        })
+    }
+
+    /// Whether the presented bearer token is the admin key (always true in open admin mode).
+    pub fn admin_ok(&self, presented: Option<&str>) -> bool {
+        match &self.admin_key {
+            None => true,
+            Some(k) => presented == Some(k.as_str()),
+        }
+    }
+
+    pub fn admin_open(&self) -> bool {
+        self.admin_key.is_none()
+    }
+
+    /// Resolve an API key to its tenant, or `None`.
+    pub async fn resolve(&self, key: &str) -> Option<Arc<Tenant>> {
+        let id = self.key_index.read().await.get(key)?.clone();
+        self.tenants.read().await.get(&id).cloned()
+    }
+
+    /// Create a fresh tenant with one generated API key. Returns its persisted record.
+    pub async fn create_tenant(&self, id: String, quota: Quota) -> Result<TenantRecord, AppError> {
+        if !valid_id(&id) {
+            return Err(AppError::BadRequest(
+                "invalid tenant id: use 1–64 chars of [a-z0-9-], not starting with '-'".into(),
+            ));
+        }
+        let mut tenants = self.tenants.write().await;
+        if tenants.contains_key(&id) {
+            return Err(AppError::Conflict(format!("tenant already exists: {id}")));
+        }
+        let dir = self.root.join("tenants").join(&id);
+        std::fs::create_dir_all(&dir).map_err(AppError::from)?;
+        let db = Database::create(&dir).map_err(AppError::from)?;
+        let key = gen_key().map_err(AppError::from)?;
+        let tenant = Arc::new(Tenant {
+            id: id.clone(),
+            dir,
+            db: Arc::new(RwLock::new(db)),
+            meta: RwLock::new(TenantMeta { keys: vec![key.clone()], quota, suspended: false }),
+            rows: AtomicU64::new(0),
+        });
+        tenants.insert(id.clone(), tenant.clone());
+        drop(tenants);
+        self.key_index.write().await.insert(key, id);
+        self.persist().await?;
+        Ok(tenant.record().await)
+    }
+
+    /// Issue an additional API key for a tenant.
+    pub async fn add_key(&self, id: &str) -> Result<String, AppError> {
+        let tenant = self.require(id).await?;
+        let key = gen_key().map_err(AppError::from)?;
+        tenant.meta.write().await.keys.push(key.clone());
+        self.key_index.write().await.insert(key.clone(), id.to_string());
+        self.persist().await?;
+        Ok(key)
+    }
+
+    pub async fn set_suspended(&self, id: &str, suspended: bool) -> Result<(), AppError> {
+        let tenant = self.require(id).await?;
+        tenant.meta.write().await.suspended = suspended;
+        self.persist().await
+    }
+
+    /// Delete a tenant: deregister it and its keys, then remove its data directory.
+    pub async fn delete_tenant(&self, id: &str) -> Result<(), AppError> {
+        let removed = self.tenants.write().await.remove(id);
+        let Some(tenant) = removed else {
+            return Err(AppError::NotFound(format!("no such tenant: {id}")));
+        };
+        {
+            let mut idx = self.key_index.write().await;
+            for k in &tenant.meta.read().await.keys {
+                idx.remove(k);
+            }
+        }
+        self.persist().await?;
+        // Best-effort: in-flight requests may still hold an Arc to this tenant; the directory
+        // is reclaimed once they finish. The tenant is already unreachable via the API.
+        let _ = std::fs::remove_dir_all(&tenant.dir);
+        Ok(())
+    }
+
+    /// A public view of every tenant (admin-only at the route layer).
+    pub async fn list(&self) -> Vec<TenantView> {
+        let tenants = self.tenants.read().await;
+        let mut out = Vec::with_capacity(tenants.len());
+        for t in tenants.values() {
+            out.push(self.view(t).await);
+        }
+        out.sort_by(|a, b| a.id.cmp(&b.id));
+        out
+    }
+
+    pub async fn get_view(&self, id: &str) -> Result<TenantView, AppError> {
+        let t = self.require(id).await?;
+        Ok(self.view(&t).await)
+    }
+
+    async fn view(&self, t: &Arc<Tenant>) -> TenantView {
+        let m = t.meta.read().await;
+        let tables = t.db.read().await.table_count();
+        TenantView {
+            id: t.id.clone(),
+            keys: m.keys.clone(),
+            quota: m.quota,
+            suspended: m.suspended,
+            rows: t.rows.load(Ordering::Relaxed),
+            tables,
+        }
+    }
+
+    async fn require(&self, id: &str) -> Result<Arc<Tenant>, AppError> {
+        self.tenants
+            .read()
+            .await
+            .get(id)
+            .cloned()
+            .ok_or_else(|| AppError::NotFound(format!("no such tenant: {id}")))
+    }
+
+    /// Write the registry to disk atomically (temp file + rename + dir fsync).
+    async fn persist(&self) -> Result<(), AppError> {
+        let mut records = Vec::new();
+        for t in self.tenants.read().await.values() {
+            records.push(t.record().await);
+        }
+        records.sort_by(|a: &TenantRecord, b| a.id.cmp(&b.id));
+        let bytes = serde_json::to_vec_pretty(&records).map_err(|e| AppError::Internal(e.to_string()))?;
+        atomic_write(&self.root.join(REGISTRY), &bytes).map_err(AppError::from)
+    }
+}
+
+/// Tenant ids double as directory names, so they must be a safe slug (no path separators,
+/// dots, or traversal).
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 64
+        && !id.starts_with('-')
+        && id.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+}
+
+/// A random API key, `llk_` + 48 hex chars (24 bytes from the OS CSPRNG).
+fn gen_key() -> io::Result<String> {
+    let mut buf = [0u8; 24];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut buf)?;
+    let mut s = String::with_capacity(4 + 48);
+    s.push_str("llk_");
+    for b in buf {
+        s.push_str(&format!("{b:02x}"));
+    }
+    Ok(s)
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let tmp = path.with_extension("tmp");
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        f.write_all(bytes)?;
+        f.sync_all()?;
+    }
+    std::fs::rename(&tmp, path)?;
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        if let Ok(d) = std::fs::File::open(dir) {
+            let _ = d.sync_all();
+        }
+    }
+    Ok(())
+}

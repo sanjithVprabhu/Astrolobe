@@ -15,3 +15,6 @@ TechSpec/claudeAITelemetry
 
 # ll-server local data dir
 /lldata
+
+# ll-cloud local data dir
+/llcloud

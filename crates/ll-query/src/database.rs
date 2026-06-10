@@ -241,6 +241,24 @@ impl Database {
             .map(|t| t.columns.iter().map(|c| (c.name.clone(), c.kind)).collect())
     }
 
+    /// Number of tables defined in this database (for tenant quotas).
+    pub fn table_count(&self) -> usize {
+        self.catalog.tables().count()
+    }
+
+    /// Count of distinct live (non-deleted, newest-version) rows across all tables and sources.
+    /// O(rows); intended for a boot-time quota baseline, not a hot path.
+    pub fn live_row_count(&self) -> usize {
+        let sources = self.sources();
+        let mut ids = std::collections::HashSet::new();
+        for s in &sources {
+            ids.extend(s.all_rows(SNAPSHOT_LATEST));
+        }
+        // `resolve_live` drops rows whose globally-newest version is a tombstone or is
+        // superseded in another source, so a flushed-then-deleted row isn't double-counted.
+        ids.into_iter().filter(|&id| self.resolve_live(id).is_some()).count()
+    }
+
     /// Insert a row into `table` (values by column name). Returns the assigned row id.
     pub fn insert(&mut self, table: &str, values: &[(&str, Value)]) -> io::Result<u64> {
         let t = self

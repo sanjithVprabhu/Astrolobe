@@ -9,9 +9,9 @@
 //! exposed as a service. (gRPC, per-tenant isolation, and TLS termination are later additions;
 //! for TLS today, run behind a reverse proxy.)
 
-mod dto;
-mod error;
+pub mod dto;
 pub mod embed;
+pub mod error;
 pub mod nl;
 
 use std::collections::HashSet;

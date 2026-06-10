@@ -1,0 +1,86 @@
+# LL Enterprise — managed multi-tenant cloud (`ll-cloud`)
+
+> This document lives on the `enterprise` branch. The OSS Community Edition (`main` /
+> `opensource`) is the single-node engine and `ll-server`; the enterprise control plane adds
+> multi-tenancy on top of the same engine.
+
+`ll-cloud` turns LL into a **managed, multi-tenant service**. Where `ll-server` exposes one
+database, `ll-cloud` hosts many: **each tenant is a fully isolated `Database` in its own
+directory**, provisioned through an admin control plane and reached through per-tenant API
+keys. Isolation is structural (separate databases), not a `WHERE tenant_id = …` filter — the
+property enterprise buyers actually need: blast-radius containment, per-tenant backup/delete,
+and no cross-tenant data path to get wrong.
+
+## Two planes, two auth models
+
+| Plane | Routes | Auth |
+|---|---|---|
+| **Control** | `/v1/tenants…` | admin bearer key (`LL_ADMIN_KEY`) |
+| **Data** | `/v1/tables…`, `/v1/maintenance…` | per-tenant bearer key |
+| Open | `/v1/health` | none |
+
+A data-plane request can only ever touch the database its API key resolves to.
+
+## Run it
+
+```sh
+LL_ADMIN_KEY=admin-secret LL_CLOUD_DIR=./llcloud cargo run --release -p ll-cloud
+# listens on 127.0.0.1:8080 (override LL_BIND). Control plane is open if LL_ADMIN_KEY is unset.
+```
+
+```sh
+# 1. provision a tenant (admin) — response includes its first API key (shown once)
+curl -sXPOST localhost:8080/v1/tenants -H 'authorization: Bearer admin-secret' -H 'content-type: application/json' \
+  -d '{"id":"acme","quota":{"max_tables":50,"max_rows":1000000}}'
+# → {"id":"acme","keys":["llk_..."],"quota":{...},"suspended":false}
+
+# 2. the tenant uses its key against the normal data API — scoped to its own database
+TKEY=llk_...
+curl -sXPOST localhost:8080/v1/tables -H "authorization: Bearer $TKEY" -H 'content-type: application/json' \
+  -d '{"name":"docs","columns":[{"name":"v","kind":"vector","dim":2}]}'
+curl -sXPOST localhost:8080/v1/tables/docs/rows -H "authorization: Bearer $TKEY" -H 'content-type: application/json' \
+  -d '{"values":{"v":{"type":"vector","value":[1,0]}}}'
+curl -sXPOST localhost:8080/v1/tables/docs/query -H "authorization: Bearer $TKEY" -H 'content-type: application/json' \
+  -d '{"k":3,"vector":{"col":"v","query":[1,0]}}'
+```
+
+## Control-plane API (admin key)
+
+| Method | Path | Description |
+|---|---|---|
+| POST | `/v1/tenants` | create a tenant `{id, quota?}` → record incl. generated key |
+| GET | `/v1/tenants` | list tenants (id, keys, quota, suspended, rows, tables) |
+| GET | `/v1/tenants/{id}` | one tenant's view |
+| DELETE | `/v1/tenants/{id}` | deregister the tenant and revoke its keys, remove its data |
+| POST | `/v1/tenants/{id}/keys` | issue an additional API key |
+| POST | `/v1/tenants/{id}/suspend` | block the tenant's data-plane access (403) |
+| POST | `/v1/tenants/{id}/activate` | re-enable a suspended tenant |
+
+## Data-plane API (tenant key)
+
+`POST /v1/tables`, `GET /v1/tables/{t}/schema`, `POST|PATCH|DELETE /v1/tables/{t}/rows[/{id}]`,
+`POST /v1/tables/{t}/query`, `POST /v1/tables/{t}/explain`, `POST /v1/maintenance/flush`,
+`POST /v1/maintenance/compact` — identical request/response shapes to `ll-server`.
+
+## Quotas
+
+Per-tenant `max_tables` and `max_rows` (`0` = unlimited). `max_tables` is checked exactly
+against the catalog; `max_rows` is tracked as a live counter (incremented on insert, decremented
+on delete) recomputed from the database at boot. Exceeding either returns `403`.
+
+## Persistence & isolation
+
+- Registry: `<root>/tenants.json` (atomic write), the list of tenants, keys, quotas, state.
+- Data: `<root>/tenants/<id>/` — one isolated database per tenant (own WAL, segments, manifest).
+- On boot, the control plane reloads the registry, reopens every tenant database, rebuilds the
+  key index, and recomputes row counts.
+
+## Not yet (roadmap)
+
+- Per-tenant NL/embedding (`/nl`, `semantic`, `embed`) — currently rejected with `503` in cloud
+  mode; the per-tenant LLM/embedder wiring is the next increment (the single-node `ll-server`
+  already has it).
+- RBAC (users/roles within a tenant), audit logging, mTLS, encryption at rest.
+- Rate limiting, usage metering/billing hooks, Prometheus metrics.
+- Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
+- API keys are stored in the registry in plaintext; hashing at rest is a near-term hardening.
