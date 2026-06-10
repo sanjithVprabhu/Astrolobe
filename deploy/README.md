@@ -75,11 +75,25 @@ curl -sXPOST $B/v1/tenants/acme/backups -H "authorization: Bearer $LL_ADMIN_KEY"
 
 See [`../ENTERPRISE.md`](../ENTERPRISE.md) for the full API.
 
+## Encryption & mTLS
+
+- **Backups (BYOK):** set `LL_BACKUP_KEY=$(openssl rand -hex 32)` and ll-cloud seals every backup
+  with AES-256-GCM before it touches disk/S3 (suffix `.tar.gz.enc`). Restore needs the same key.
+  **Store this key outside the box** (a secrets manager) — losing it means losing the backups.
+- **S3 SSE-KMS:** pass `-var kms_key_arn=arn:aws:kms:...` to encrypt the bucket with your CMK
+  (the instance role gets `kms:GenerateDataKey`); otherwise SSE-S3 (AES256) is used.
+- **Live data:** the EBS data volume is encrypted (`encrypted = true`).
+- **mTLS:** pass `-var client_ca_pem="$(cat client-ca.pem)"` and Caddy will require clients to
+  present a cert signed by that CA (on top of bearer-key auth). For Path A, swap in
+  [`Caddyfile.mtls`](Caddyfile.mtls).
+
 ## Security checklist (before real traffic)
 
 - [ ] `LL_ADMIN_KEY` set to a long random secret (never run the control plane open).
 - [ ] SSH restricted (`ssh_cidr` = your IP/32); prefer SSM Session Manager over open 22.
 - [ ] TLS terminating (Caddy/ALB) — never expose `8080` to the internet directly.
+- [ ] `LL_BACKUP_KEY` set and stored in a secrets manager (not on the box); mTLS CA configured
+      if tenants require client-cert auth.
 - [ ] Terraform state holds secrets — use a remote backend (S3 + DynamoDB lock) with encryption,
       and never commit `*.tfvars` / `*.tfstate`.
 - [ ] Provider API keys (Anthropic/embedding) scoped and rotated.

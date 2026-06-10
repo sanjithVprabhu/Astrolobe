@@ -51,6 +51,8 @@ pub struct ControlPlane {
     audit: Audit,
     /// Emit a structured JSON access-log line per request to stderr.
     access_log: bool,
+    /// Customer-managed key for sealing backups (BYOK). `None` = plaintext backups.
+    backup_key: Option<[u8; 32]>,
 }
 
 impl ControlPlane {
@@ -98,12 +100,20 @@ impl ControlPlane {
             embedder: None,
             audit,
             access_log: false,
+            backup_key: None,
         })
     }
 
     /// Enable structured per-request access logging to stderr.
     pub fn with_access_log(mut self, on: bool) -> Self {
         self.access_log = on;
+        self
+    }
+
+    /// Set the customer-managed backup encryption key (BYOK). Backups created afterward are
+    /// sealed with AES-256-GCM.
+    pub fn with_backup_key(mut self, key: [u8; 32]) -> Self {
+        self.backup_key = Some(key);
         self
     }
 
@@ -164,12 +174,13 @@ impl ControlPlane {
         let dir = self.root.join("backups").join(id);
         std::fs::create_dir_all(&dir).map_err(AppError::from)?;
         let ts = crate::audit::now_ms();
-        let name = format!("{ts}.tar.gz");
+        // Encrypted backups carry a `.enc` suffix so restore knows to decrypt.
+        let name = if self.backup_key.is_some() { format!("{ts}.tar.gz.enc") } else { format!("{ts}.tar.gz") };
         let out = dir.join(&name);
         {
             let mut db = tenant.db.write().await;
             db.flush().map_err(AppError::from)?;
-            backup::snapshot(&tenant.dir, &out).map_err(AppError::from)?;
+            backup::snapshot(&tenant.dir, &out, self.backup_key.as_ref()).map_err(AppError::from)?;
         }
         let size_bytes = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
         Ok(BackupInfo { name, size_bytes, ts_ms: ts })
@@ -192,8 +203,16 @@ impl ControlPlane {
         if !archive.exists() {
             return Err(AppError::NotFound(format!("no such backup: {name}")));
         }
+        // An `.enc` backup needs the configured key; a plaintext one needs none.
+        let key = if name.ends_with(".enc") {
+            Some(self.backup_key.ok_or_else(|| {
+                AppError::BadRequest("backup is encrypted but no LL_BACKUP_KEY is configured".into())
+            })?)
+        } else {
+            None
+        };
         let mut g = tenant.db.write().await;
-        backup::restore(&archive, &tenant.dir).map_err(AppError::from)?;
+        backup::restore(&archive, &tenant.dir, key.as_ref()).map_err(AppError::from)?;
         let reopened = Database::open(&tenant.dir).map_err(AppError::from)?;
         let rows = reopened.live_row_count() as u64;
         *g = reopened;

@@ -141,9 +141,24 @@ replaces the tenant's data from a named backup and reopens the database. A singl
 exactly what object storage wants — `aws s3 cp <backup>.tar.gz s3://…` (or a sidecar watching
 the backups dir) ships it off-box, keeping the database itself dependency-free.
 
+## Encryption & mTLS
+
+Defense in depth, each control at its correct layer:
+
+- **Live data at rest** — the encrypted block volume (EBS `encrypted = true` in the Terraform).
+  The right layer for the database's own files; the app doesn't re-encrypt what the disk does.
+- **Backups at rest** — two complementary layers: the S3 bucket uses SSE (AES256, or SSE-KMS
+  with a customer CMK via `kms_key_arn`); **and** ll-cloud can seal backups *itself* with
+  AES-256-GCM under a customer-held key (`LL_BACKUP_KEY`, BYOK) **before** they ever touch disk
+  or object storage — so a leaked bucket (or the cloud provider) can't read them. Encrypted
+  backups carry a `.tar.gz.enc` suffix; restore decrypts with the configured key.
+- **mTLS** — terminated at the edge (Caddy `client_auth`), the correct layer for it: set
+  `client_ca_pem` (Terraform) or use [`deploy/Caddyfile.mtls`](deploy/Caddyfile.mtls) and clients
+  must present a cert signed by your CA, on top of ll-cloud's bearer-key auth.
+- **TLS in transit** — Caddy/ALB terminates Let's Encrypt TLS; `8080` is never exposed directly.
+
 ## Not yet (roadmap)
 
-- mTLS, encryption at rest.
 - Native object-storage upload (today: a single tarball ready to `s3 cp`/sync).
 - Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
 
@@ -158,4 +173,6 @@ the backups dir) ships it off-box, keeping the database itself dependency-free.
 - ✅ Audit log (append-only, global, `GET /v1/audit`).
 - ✅ Observability: Prometheus `/metrics` + optional structured access logging.
 - ✅ Per-tenant backup & restore (single `.tar.gz` snapshot, object-storage-ready).
+- ✅ Encryption: BYOK backup sealing (AES-256-GCM) + encrypted volume + S3 SSE/SSE-KMS.
+- ✅ mTLS at the edge (Caddy client-cert enforcement).
 - ✅ Suspend/activate; restart-safe registry.

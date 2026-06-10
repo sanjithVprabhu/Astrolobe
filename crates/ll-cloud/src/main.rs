@@ -10,6 +10,8 @@
 //! - `LL_EMBED_KEY` / `LL_EMBED_URL` / `LL_EMBED_MODEL` — provider embedder for `semantic` /
 //!   `embed` (shared across tenants; the operator's credentials, billed via usage).
 //! - `LL_ACCESS_LOG` — if set, emit a structured JSON access-log line per request to stderr.
+//! - `LL_BACKUP_KEY` — 64-char hex (32-byte) key; when set, backups are sealed with AES-256-GCM
+//!   (customer-managed encryption / BYOK).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -27,6 +29,18 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let mut control = ControlPlane::open(&dir, admin_key)?
         .with_access_log(std::env::var("LL_ACCESS_LOG").is_ok());
+
+    // Customer-managed backup encryption (BYOK).
+    let mut backup_encrypted = false;
+    if let Ok(hex) = std::env::var("LL_BACKUP_KEY") {
+        if !hex.is_empty() {
+            let key = ll_cloud::crypto::parse_key(&hex)
+                .ok_or("LL_BACKUP_KEY must be 64 hex chars (32 bytes)")?;
+            control = control.with_backup_key(key);
+            backup_encrypted = true;
+        }
+    }
+
     if control.admin_open() {
         eprintln!(
             "WARNING: LL_ADMIN_KEY is unset — the control plane is OPEN (anyone can create/delete \
@@ -53,6 +67,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     };
     eprintln!("per-tenant /nl: {}", if nl_on { "enabled" } else { "disabled (set ANTHROPIC_API_KEY)" });
     eprintln!("per-tenant semantic/embed: {}", if embed_on { "enabled" } else { "disabled (set LL_EMBED_KEY)" });
+    eprintln!("backup encryption (BYOK): {}", if backup_encrypted { "enabled" } else { "disabled (set LL_BACKUP_KEY)" });
 
     let state = Arc::new(control);
 

@@ -71,7 +71,9 @@ resource "aws_s3_bucket_server_side_encryption_configuration" "backups" {
   bucket = aws_s3_bucket.backups.id
   rule {
     apply_server_side_encryption_by_default {
-      sse_algorithm = "AES256"
+      # SSE-KMS with a customer-managed key when kms_key_arn is set, else SSE-S3 (AES256).
+      sse_algorithm     = var.kms_key_arn != "" ? "aws:kms" : "AES256"
+      kms_master_key_id = var.kms_key_arn != "" ? var.kms_key_arn : null
     }
   }
 }
@@ -98,6 +100,21 @@ resource "aws_iam_role_policy" "s3_backups" {
       Effect   = "Allow"
       Action   = ["s3:PutObject", "s3:GetObject", "s3:ListBucket"]
       Resource = [aws_s3_bucket.backups.arn, "${aws_s3_bucket.backups.arn}/*"]
+    }]
+  })
+}
+
+# When the backups bucket uses SSE-KMS, the instance needs to use the CMK to write objects.
+resource "aws_iam_role_policy" "kms" {
+  count = var.kms_key_arn != "" ? 1 : 0
+  name  = "${var.name_prefix}-kms"
+  role  = aws_iam_role.instance.id
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [{
+      Effect   = "Allow"
+      Action   = ["kms:GenerateDataKey", "kms:Decrypt"]
+      Resource = [var.kms_key_arn]
     }]
   })
 }
@@ -162,6 +179,8 @@ resource "aws_instance" "this" {
     embed_key         = var.embed_key
     embed_url         = var.embed_url
     embed_model       = var.embed_model
+    backup_key        = var.backup_key
+    client_ca_pem     = var.client_ca_pem
   })
 
   root_block_device {

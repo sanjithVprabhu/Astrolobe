@@ -384,6 +384,32 @@ async fn backup_then_restore_recovers_data() {
 }
 
 #[tokio::test]
+async fn encrypted_backup_round_trips_and_is_opaque_on_disk() {
+    let dir = root("encbk");
+    let cp = ControlPlane::open(&dir, Some("adm".to_string())).unwrap().with_backup_key([9u8; 32]);
+    let app = router(Arc::new(cp));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+    let (_s, b) = call(&app, "POST", "/v1/tables/t/rows", Some(&k), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await;
+    let id = b["row_id"].as_u64().unwrap();
+
+    // Backup: name carries the .enc suffix and the file is NOT a plaintext gzip on disk.
+    let (s, b) = call(&app, "POST", "/v1/tenants/acme/backups", Some("adm"), None).await;
+    assert_eq!(s, StatusCode::OK, "backup: {b}");
+    let name = b["name"].as_str().unwrap().to_string();
+    assert!(name.ends_with(".tar.gz.enc"), "encrypted backups carry .enc: {name}");
+    let bytes = std::fs::read(dir.join("backups").join("acme").join(&name)).unwrap();
+    assert!(!(bytes[0] == 0x1f && bytes[1] == 0x8b), "sealed backup must not be a raw gzip on disk");
+
+    // Round-trip: delete then restore with the configured key.
+    call(&app, "DELETE", &format!("/v1/tables/t/rows/{id}"), Some(&k), None).await;
+    let (s, b) = call(&app, "POST", "/v1/tenants/acme/restore", Some("adm"), Some(json!({"name": name}))).await;
+    assert_eq!(s, StatusCode::OK, "restore: {b}");
+    let (_s, b) = call(&app, "POST", "/v1/tables/t/query", Some(&k), Some(json!({"k":5,"vector":{"col":"v","query":[1.0,0.0]}}))).await;
+    assert_eq!(b["results"].as_array().unwrap().len(), 1, "row restored from encrypted backup: {b}");
+}
+
+#[tokio::test]
 async fn delete_tenant_revokes_its_key() {
     let dir = root("del");
     let app = app(&dir, Some("adm"));

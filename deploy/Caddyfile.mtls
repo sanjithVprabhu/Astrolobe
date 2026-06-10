@@ -1,0 +1,19 @@
+# Mutual TLS: require clients to present a certificate signed by your CA, in addition to the
+# server's Let's Encrypt cert. Put your client-CA bundle at /etc/caddy/client_ca.pem.
+#
+# Use this in place of the default Caddyfile when you want mTLS (e.g. for enterprise tenants or
+# service-to-service auth). mTLS is terminated at the edge here — the correct layer for it —
+# while ll-cloud keeps doing bearer-key auth behind it.
+{$DOMAIN} {
+	tls {
+		client_auth {
+			mode require_and_verify
+			# Caddy >= 2.8:
+			trust_pool file {
+				pem_file /etc/caddy/client_ca.pem
+			}
+			# Caddy < 2.8 used instead:  trusted_ca_cert_file /etc/caddy/client_ca.pem
+		}
+	}
+	reverse_proxy ll-cloud:8080
+}

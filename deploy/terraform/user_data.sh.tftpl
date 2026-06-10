@@ -31,21 +31,44 @@ docker run -d --name ll-cloud --restart always --network ll \
   -e LL_EMBED_KEY='${embed_key}' \
   -e LL_EMBED_URL='${embed_url}' \
   -e LL_EMBED_MODEL='${embed_model}' \
+  -e LL_BACKUP_KEY='${backup_key}' \
   -e LL_ACCESS_LOG=1 \
   '${image}'
 
-# Caddy terminates TLS for the domain and proxies to ll-cloud.
+# Caddy terminates TLS for the domain and proxies to ll-cloud. When a client CA is provided,
+# it additionally enforces mutual TLS.
 mkdir -p /etc/caddy
-cat > /etc/caddy/Caddyfile <<EOF
+cat > /etc/caddy/client_ca.pem <<'CACERT'
+${client_ca_pem}
+CACERT
+
+if grep -q "BEGIN CERTIFICATE" /etc/caddy/client_ca.pem; then
+  cat > /etc/caddy/Caddyfile <<EOF
+${domain} {
+    tls {
+        client_auth {
+            mode require_and_verify
+            trust_pool file {
+                pem_file /etc/caddy/client_ca.pem
+            }
+        }
+    }
+    reverse_proxy ll-cloud:8080
+}
+EOF
+else
+  cat > /etc/caddy/Caddyfile <<EOF
 ${domain} {
     reverse_proxy ll-cloud:8080
 }
 EOF
+fi
 
 docker rm -f caddy || true
 docker run -d --name caddy --restart always --network ll \
   -p 80:80 -p 443:443 \
   -v /etc/caddy/Caddyfile:/etc/caddy/Caddyfile:ro \
+  -v /etc/caddy/client_ca.pem:/etc/caddy/client_ca.pem:ro \
   -v caddy_data:/data -v caddy_config:/config \
   caddy:2
 

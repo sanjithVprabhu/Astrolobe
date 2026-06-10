@@ -78,3 +78,22 @@ variable "embed_model" {
   type    = string
   default = "voyage-3-lite"
 }
+
+variable "backup_key" {
+  description = "Optional 64-char hex (32-byte) key: seals backups with AES-256-GCM (BYOK)."
+  type        = string
+  default     = ""
+  sensitive   = true
+}
+
+variable "client_ca_pem" {
+  description = "Optional PEM bundle of the CA that signs client certs. When set, Caddy enforces mTLS."
+  type        = string
+  default     = ""
+}
+
+variable "kms_key_arn" {
+  description = "Optional KMS CMK ARN for the S3 backups bucket (SSE-KMS / BYOK at rest). Empty = SSE-S3 (AES256)."
+  type        = string
+  default     = ""
+}

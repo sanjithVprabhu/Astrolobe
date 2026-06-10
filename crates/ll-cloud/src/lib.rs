@@ -18,6 +18,7 @@
 pub mod audit;
 pub mod backup;
 pub mod control;
+pub mod crypto;
 pub mod tenant;
 
 use std::sync::atomic::Ordering;
