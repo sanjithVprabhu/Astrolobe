@@ -45,7 +45,7 @@ async fn call(app: &Router, method: &str, uri: &str, key: Option<&str>, body: Op
 async fn provision(app: &Router, admin: Option<&str>, id: &str, quota: Value) -> String {
     let (s, b) = call(app, "POST", "/v1/tenants", admin, Some(json!({"id": id, "quota": quota}))).await;
     assert_eq!(s, StatusCode::OK, "provision {id}: {b}");
-    b["keys"][0].as_str().unwrap().to_string()
+    b["key"].as_str().unwrap().to_string()
 }
 
 #[tokio::test]
@@ -87,6 +87,27 @@ async fn tenants_are_isolated_by_key() {
     // A bogus key resolves to no tenant.
     let (s, _) = call(&app, "POST", "/v1/tables/docs/query", Some("llk_bogus"), Some(json!({"k":1}))).await;
     assert_eq!(s, StatusCode::UNAUTHORIZED);
+}
+
+#[tokio::test]
+async fn keys_are_hashed_at_rest() {
+    let dir = root("hash");
+    let app = app(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+
+    // The plaintext key must never touch disk; only hashes are persisted.
+    let raw = std::fs::read_to_string(dir.join("tenants.json")).unwrap();
+    assert!(!raw.contains(&k), "plaintext key leaked into the registry: {raw}");
+    assert!(raw.contains("key_hashes"), "registry should store key_hashes: {raw}");
+
+    // The key still authenticates (resolved by hashing the presented key).
+    let (s, _) = call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"n","kind":"i64"}]}))).await;
+    assert_eq!(s, StatusCode::OK);
+
+    // The admin view exposes a count + fingerprints, never the key itself.
+    let (_s, b) = call(&app, "GET", "/v1/tenants/acme", Some("adm"), None).await;
+    assert_eq!(b["key_count"], 1);
+    assert!(!b.to_string().contains(&k), "view leaked the plaintext key");
 }
 
 #[tokio::test]

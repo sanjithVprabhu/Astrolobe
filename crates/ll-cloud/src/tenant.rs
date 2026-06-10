@@ -32,24 +32,32 @@ impl Quota {
     }
 }
 
-/// The persisted form of a tenant (everything except the live row counter, which is recomputed
-/// from the database at boot).
+/// The persisted form of a tenant. Only key **hashes** are stored — the plaintext key is shown
+/// once at creation and never persisted. (The live row counter is recomputed at boot.)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TenantRecord {
     pub id: String,
-    pub keys: Vec<String>,
+    pub key_hashes: Vec<String>,
     #[serde(default)]
     pub quota: Quota,
     #[serde(default)]
     pub suspended: bool,
 }
 
-/// The mutable, in-memory part of a tenant's metadata.
+/// The mutable, in-memory part of a tenant's metadata. Holds key hashes, not plaintext.
 #[derive(Debug, Clone)]
 pub struct TenantMeta {
-    pub keys: Vec<String>,
+    pub key_hashes: Vec<String>,
     pub quota: Quota,
     pub suspended: bool,
+}
+
+/// Returned once when a tenant is created — the only time the plaintext API key is revealed.
+#[derive(Debug, Serialize)]
+pub struct Provisioned {
+    pub id: String,
+    pub key: String,
+    pub quota: Quota,
 }
 
 /// A live tenant: its isolated database plus mutable metadata and a live-row counter.
@@ -69,19 +77,20 @@ impl Tenant {
         let m = self.meta.read().await;
         TenantRecord {
             id: self.id.clone(),
-            keys: m.keys.clone(),
+            key_hashes: m.key_hashes.clone(),
             quota: m.quota,
             suspended: m.suspended,
         }
     }
 }
 
-/// A public, JSON-serializable view of a tenant for the control-plane API (never exposes more
-/// than the caller already holds — the admin sees keys).
+/// A public, JSON-serializable view of a tenant for the control-plane API. Keys are never
+/// recoverable — only a count and short hash fingerprints (for identifying/revoking keys).
 #[derive(Debug, Serialize)]
 pub struct TenantView {
     pub id: String,
-    pub keys: Vec<String>,
+    pub key_count: usize,
+    pub key_fingerprints: Vec<String>,
     pub quota: Quota,
     pub suspended: bool,
     pub rows: u64,

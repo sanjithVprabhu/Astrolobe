@@ -13,9 +13,21 @@ use std::sync::Arc;
 
 use ll_query::Database;
 use ll_server::error::AppError;
+use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
-use crate::tenant::{Quota, Tenant, TenantMeta, TenantRecord, TenantView};
+use crate::tenant::{Provisioned, Quota, Tenant, TenantMeta, TenantRecord, TenantView};
+
+/// SHA-256 (hex) of an API key. Keys are 192-bit random, so a fast cryptographic hash is the
+/// right primitive (unlike low-entropy passwords, no slow KDF is needed).
+pub fn hash_key(key: &str) -> String {
+    let digest = Sha256::digest(key.as_bytes());
+    let mut s = String::with_capacity(64);
+    for b in digest {
+        s.push_str(&format!("{b:02x}"));
+    }
+    s
+}
 
 const REGISTRY: &str = "tenants.json";
 
@@ -44,8 +56,8 @@ impl ControlPlane {
             let dir = root.join("tenants").join(&rec.id);
             let db = Database::open(&dir)?;
             let rows = db.live_row_count() as u64;
-            for k in &rec.keys {
-                key_index.insert(k.clone(), rec.id.clone());
+            for h in &rec.key_hashes {
+                key_index.insert(h.clone(), rec.id.clone());
             }
             tenants.insert(
                 rec.id.clone(),
@@ -53,7 +65,7 @@ impl ControlPlane {
                     id: rec.id,
                     dir,
                     db: Arc::new(RwLock::new(db)),
-                    meta: RwLock::new(TenantMeta { keys: rec.keys, quota: rec.quota, suspended: rec.suspended }),
+                    meta: RwLock::new(TenantMeta { key_hashes: rec.key_hashes, quota: rec.quota, suspended: rec.suspended }),
                     rows: AtomicU64::new(rows),
                 }),
             );
@@ -79,14 +91,16 @@ impl ControlPlane {
         self.admin_key.is_none()
     }
 
-    /// Resolve an API key to its tenant, or `None`.
+    /// Resolve an API key to its tenant by hashing it and looking up the hash, or `None`.
     pub async fn resolve(&self, key: &str) -> Option<Arc<Tenant>> {
-        let id = self.key_index.read().await.get(key)?.clone();
+        let hash = hash_key(key);
+        let id = self.key_index.read().await.get(&hash)?.clone();
         self.tenants.read().await.get(&id).cloned()
     }
 
-    /// Create a fresh tenant with one generated API key. Returns its persisted record.
-    pub async fn create_tenant(&self, id: String, quota: Quota) -> Result<TenantRecord, AppError> {
+    /// Create a fresh tenant with one generated API key. Returns the plaintext key **once** —
+    /// only its hash is stored.
+    pub async fn create_tenant(&self, id: String, quota: Quota) -> Result<Provisioned, AppError> {
         if !valid_id(&id) {
             return Err(AppError::BadRequest(
                 "invalid tenant id: use 1–64 chars of [a-z0-9-], not starting with '-'".into(),
@@ -100,26 +114,28 @@ impl ControlPlane {
         std::fs::create_dir_all(&dir).map_err(AppError::from)?;
         let db = Database::create(&dir).map_err(AppError::from)?;
         let key = gen_key().map_err(AppError::from)?;
+        let hash = hash_key(&key);
         let tenant = Arc::new(Tenant {
             id: id.clone(),
             dir,
             db: Arc::new(RwLock::new(db)),
-            meta: RwLock::new(TenantMeta { keys: vec![key.clone()], quota, suspended: false }),
+            meta: RwLock::new(TenantMeta { key_hashes: vec![hash.clone()], quota, suspended: false }),
             rows: AtomicU64::new(0),
         });
         tenants.insert(id.clone(), tenant.clone());
         drop(tenants);
-        self.key_index.write().await.insert(key, id);
+        self.key_index.write().await.insert(hash, id.clone());
         self.persist().await?;
-        Ok(tenant.record().await)
+        Ok(Provisioned { id, key, quota })
     }
 
-    /// Issue an additional API key for a tenant.
+    /// Issue an additional API key for a tenant. Returns the plaintext key once.
     pub async fn add_key(&self, id: &str) -> Result<String, AppError> {
         let tenant = self.require(id).await?;
         let key = gen_key().map_err(AppError::from)?;
-        tenant.meta.write().await.keys.push(key.clone());
-        self.key_index.write().await.insert(key.clone(), id.to_string());
+        let hash = hash_key(&key);
+        tenant.meta.write().await.key_hashes.push(hash.clone());
+        self.key_index.write().await.insert(hash, id.to_string());
         self.persist().await?;
         Ok(key)
     }
@@ -138,8 +154,8 @@ impl ControlPlane {
         };
         {
             let mut idx = self.key_index.write().await;
-            for k in &tenant.meta.read().await.keys {
-                idx.remove(k);
+            for h in &tenant.meta.read().await.key_hashes {
+                idx.remove(h);
             }
         }
         self.persist().await?;
@@ -170,7 +186,10 @@ impl ControlPlane {
         let tables = t.db.read().await.table_count();
         TenantView {
             id: t.id.clone(),
-            keys: m.keys.clone(),
+            key_count: m.key_hashes.len(),
+            // First 12 hex chars of each key's hash — enough to identify a key without
+            // revealing it (keys are never recoverable once issued).
+            key_fingerprints: m.key_hashes.iter().map(|h| h[..12.min(h.len())].to_string()).collect(),
             quota: m.quota,
             suspended: m.suspended,
             rows: t.rows.load(Ordering::Relaxed),

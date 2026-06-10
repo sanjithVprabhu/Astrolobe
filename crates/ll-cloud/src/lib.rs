@@ -35,7 +35,7 @@ use ll_server::error::AppError;
 use ll_server::nl::kind_label;
 
 use crate::control::ControlPlane;
-use crate::tenant::{Quota, Tenant, TenantRecord, TenantView};
+use crate::tenant::{Provisioned, Quota, Tenant, TenantView};
 
 /// Axum state: the shared control plane.
 pub type AppState = Arc<ControlPlane>;
@@ -110,9 +110,9 @@ struct CreateTenantRequest {
 async fn create_tenant(
     State(state): State<AppState>,
     Json(body): Json<CreateTenantRequest>,
-) -> Result<Json<TenantRecord>, AppError> {
-    let rec = state.create_tenant(body.id, body.quota).await?;
-    Ok(Json(rec))
+) -> Result<Json<Provisioned>, AppError> {
+    let provisioned = state.create_tenant(body.id, body.quota).await?;
+    Ok(Json(provisioned))
 }
 
 async fn list_tenants(State(state): State<AppState>) -> Json<Vec<TenantView>> {
