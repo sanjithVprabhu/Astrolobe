@@ -48,6 +48,8 @@ pub struct ControlPlane {
     llm: Option<Arc<dyn LlmClient>>,
     embedder: Option<Arc<dyn Embedder>>,
     audit: Audit,
+    /// Emit a structured JSON access-log line per request to stderr.
+    access_log: bool,
 }
 
 impl ControlPlane {
@@ -94,7 +96,46 @@ impl ControlPlane {
             llm: None,
             embedder: None,
             audit,
+            access_log: false,
         })
+    }
+
+    /// Enable structured per-request access logging to stderr.
+    pub fn with_access_log(mut self, on: bool) -> Self {
+        self.access_log = on;
+        self
+    }
+
+    pub fn access_log_enabled(&self) -> bool {
+        self.access_log
+    }
+
+    /// Render the current metrics in Prometheus text exposition format. Tenant ids are a safe
+    /// slug (`[a-z0-9-]`), so they need no label escaping.
+    pub async fn metrics(&self) -> String {
+        let tenants = self.tenants.read().await;
+        let mut out = String::new();
+        out.push_str("# HELP llcloud_tenants_total Number of tenants.\n# TYPE llcloud_tenants_total gauge\n");
+        out.push_str(&format!("llcloud_tenants_total {}\n", tenants.len()));
+        out.push_str("# HELP llcloud_tenant_requests_total Data-plane requests served per tenant.\n# TYPE llcloud_tenant_requests_total counter\n");
+        for t in tenants.values() {
+            out.push_str(&format!("llcloud_tenant_requests_total{{tenant=\"{}\"}} {}\n", t.id, t.requests.load(Ordering::Relaxed)));
+        }
+        out.push_str("# HELP llcloud_tenant_rows Live (non-deleted) rows per tenant.\n# TYPE llcloud_tenant_rows gauge\n");
+        for t in tenants.values() {
+            out.push_str(&format!("llcloud_tenant_rows{{tenant=\"{}\"}} {}\n", t.id, t.rows.load(Ordering::Relaxed)));
+        }
+        out.push_str("# HELP llcloud_tenant_tables Tables per tenant.\n# TYPE llcloud_tenant_tables gauge\n");
+        for t in tenants.values() {
+            let n = t.db.read().await.table_count();
+            out.push_str(&format!("llcloud_tenant_tables{{tenant=\"{}\"}} {n}\n", t.id));
+        }
+        out.push_str("# HELP llcloud_tenant_suspended Whether a tenant is suspended (1) or active (0).\n# TYPE llcloud_tenant_suspended gauge\n");
+        for t in tenants.values() {
+            let s = if t.meta.read().await.suspended { 1 } else { 0 };
+            out.push_str(&format!("llcloud_tenant_suspended{{tenant=\"{}\"}} {s}\n", t.id));
+        }
+        out
     }
 
     /// Record one mutation in the audit log.

@@ -319,6 +319,35 @@ async fn audit_log_records_mutations_not_reads() {
 }
 
 #[tokio::test]
+async fn metrics_endpoint_exposes_prometheus_text() {
+    let dir = root("metrics");
+    let app = app(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"t","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+    call(&app, "POST", "/v1/tables/t/rows", Some(&k), Some(json!({"values":{"v":{"type":"vector","value":[1.0,0.0]}}}))).await;
+
+    // /metrics is admin-authed.
+    let (s, _) = call(&app, "GET", "/metrics", None, None).await;
+    assert_eq!(s, StatusCode::UNAUTHORIZED);
+
+    // Fetch the raw text body (not JSON).
+    let req = Request::builder()
+        .method("GET")
+        .uri("/metrics")
+        .header("authorization", "Bearer adm")
+        .body(Body::empty())
+        .unwrap();
+    let resp = app.clone().oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = String::from_utf8(resp.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+
+    assert!(body.contains("llcloud_tenants_total 1"), "metrics: {body}");
+    assert!(body.contains("llcloud_tenant_requests_total{tenant=\"acme\"}"), "metrics: {body}");
+    assert!(body.contains("llcloud_tenant_rows{tenant=\"acme\"} 1"), "metrics: {body}");
+    assert!(body.contains("llcloud_tenant_tables{tenant=\"acme\"} 1"), "metrics: {body}");
+}
+
+#[tokio::test]
 async fn delete_tenant_revokes_its_key() {
     let dir = root("del");
     let app = app(&dir, Some("adm"));

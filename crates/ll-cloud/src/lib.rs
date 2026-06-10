@@ -26,7 +26,7 @@ use axum::extract::{Path, Query, Request, State};
 use axum::http::header::AUTHORIZATION;
 use axum::http::Method;
 use axum::middleware::{self, Next};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
 use axum::{Extension, Json, Router};
 use serde::Deserialize;
@@ -55,6 +55,7 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tenants/{id}/suspend", post(suspend))
         .route("/v1/tenants/{id}/activate", post(activate))
         .route("/v1/audit", get(get_audit))
+        .route("/metrics", get(get_metrics))
         .layer(middleware::from_fn_with_state(state.clone(), admin_auth))
         .with_state(state.clone());
 
@@ -88,10 +89,13 @@ async fn admin_auth(State(state): State<AppState>, req: Request, next: Next) -> 
     }
     let method = req.method().clone();
     let path = req.uri().path().to_string();
+    let started = std::time::Instant::now();
     let resp = next.run(req).await;
+    let status = resp.status().as_u16();
     if is_control_mutation(&method, &path) {
-        state.audit("control", tenant_from_path(&path), "admin", method.as_str(), &path, resp.status().as_u16());
+        state.audit("control", tenant_from_path(&path), "admin", method.as_str(), &path, status);
     }
+    access_log(&state, "control", tenant_from_path(&path), method.as_str(), &path, status, started);
     Ok(resp)
 }
 
@@ -132,11 +136,31 @@ async fn tenant_auth(State(state): State<AppState>, mut req: Request, next: Next
     let tid = tenant.id.clone();
     req.extensions_mut().insert(tenant);
     req.extensions_mut().insert(role);
+    let started = std::time::Instant::now();
     let resp = next.run(req).await;
+    let status = resp.status().as_u16();
     if is_data_mutation(&method, &path) {
-        state.audit("data", Some(&tid), &actor, method.as_str(), &path, resp.status().as_u16());
+        state.audit("data", Some(&tid), &actor, method.as_str(), &path, status);
     }
+    access_log(&state, "data", Some(&tid), method.as_str(), &path, status, started);
     Ok(resp)
+}
+
+/// Emit one structured JSON access-log line to stderr (when enabled).
+fn access_log(state: &AppState, plane: &str, tenant: Option<&str>, method: &str, path: &str, status: u16, started: std::time::Instant) {
+    if !state.access_log_enabled() {
+        return;
+    }
+    let line = serde_json::json!({
+        "ts_ms": crate::audit::now_ms(),
+        "plane": plane,
+        "tenant": tenant,
+        "method": method,
+        "path": path,
+        "status": status,
+        "latency_ms": started.elapsed().as_secs_f64() * 1000.0,
+    });
+    eprintln!("{line}");
 }
 
 /// Enforce that the caller's key role meets a minimum.
@@ -186,6 +210,13 @@ fn default_audit_limit() -> usize {
 
 async fn get_audit(State(state): State<AppState>, Query(q): Query<AuditQuery>) -> Json<Vec<AuditEntry>> {
     Json(state.audit_recent(q.limit))
+}
+
+/// Prometheus exposition (`text/plain`). Admin-authed since it carries per-tenant data; point
+/// your scraper at it with a bearer token.
+async fn get_metrics(State(state): State<AppState>) -> Response {
+    let body = state.metrics().await;
+    ([(axum::http::header::CONTENT_TYPE, "text/plain; version=0.0.4")], body).into_response()
 }
 
 async fn get_tenant(State(state): State<AppState>, Path(id): Path<String>) -> Result<Json<TenantView>, AppError> {

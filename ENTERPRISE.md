@@ -56,6 +56,7 @@ curl -sXPOST localhost:8080/v1/tables/docs/query -H "authorization: Bearer $TKEY
 | POST | `/v1/tenants/{id}/suspend` | block the tenant's data-plane access (403) |
 | POST | `/v1/tenants/{id}/activate` | re-enable a suspended tenant |
 | GET | `/v1/audit?limit=N` | read the most recent audit entries |
+| GET | `/metrics` | Prometheus exposition (per-tenant counters) |
 
 ## Data-plane API (tenant key)
 
@@ -122,10 +123,16 @@ survives the deletion). Each entry records `{ts_ms, plane, tenant, actor, method
 the data-plane actor is a key **fingerprint**, never the key. Reads aren't audited. Tail it via
 `GET /v1/audit?limit=N` (admin).
 
+## Observability
+
+`GET /metrics` (admin) renders Prometheus text — `llcloud_tenants_total`,
+`llcloud_tenant_requests_total`, `_rows`, `_tables`, `_suspended` (labelled by tenant). Point a
+scraper at it with a bearer token. Set `LL_ACCESS_LOG` to emit a structured JSON access-log
+line per request to stderr (`{ts_ms, plane, tenant, method, path, status, latency_ms}`).
+
 ## Not yet (roadmap)
 
 - mTLS, encryption at rest.
-- Prometheus `/metrics` endpoint (scrape the per-tenant usage counters).
 - Backup/restore to object storage (per-tenant snapshots).
 - Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
 
@@ -138,4 +145,5 @@ the data-plane actor is a key **fingerprint**, never the key. Reads aren't audit
 - ✅ Quotas (`max_tables`, `max_rows`) + per-tenant rate limiting (`429`).
 - ✅ Usage metering (per-tenant request counters).
 - ✅ Audit log (append-only, global, `GET /v1/audit`).
+- ✅ Observability: Prometheus `/metrics` + optional structured access logging.
 - ✅ Suspend/activate; restart-safe registry.

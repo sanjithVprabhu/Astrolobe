@@ -9,6 +9,7 @@
 //! - `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` — provider LLM for `/nl` (shared across tenants).
 //! - `LL_EMBED_KEY` / `LL_EMBED_URL` / `LL_EMBED_MODEL` — provider embedder for `semantic` /
 //!   `embed` (shared across tenants; the operator's credentials, billed via usage).
+//! - `LL_ACCESS_LOG` — if set, emit a structured JSON access-log line per request to stderr.
 
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -24,7 +25,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind = std::env::var("LL_BIND").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
     let admin_key = std::env::var("LL_ADMIN_KEY").ok().filter(|k| !k.is_empty());
 
-    let mut control = ControlPlane::open(&dir, admin_key)?;
+    let mut control = ControlPlane::open(&dir, admin_key)?
+        .with_access_log(std::env::var("LL_ACCESS_LOG").is_ok());
     if control.admin_open() {
         eprintln!(
             "WARNING: LL_ADMIN_KEY is unset — the control plane is OPEN (anyone can create/delete \
