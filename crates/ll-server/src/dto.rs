@@ -210,3 +210,33 @@ pub struct QueryResponse {
 pub struct ExplainResponse {
     pub plan: String,
 }
+
+// --- Natural language + schema --------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+pub struct NlRequest {
+    /// The user's request in plain English.
+    pub query: String,
+}
+
+/// The NL result echoes the `compiled` structured query (for transparency/debugging) next to
+/// the `results`.
+#[derive(Debug, Serialize)]
+pub struct NlResponse {
+    pub compiled: serde_json::Value,
+    pub results: Vec<Hit>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ColumnInfo {
+    pub name: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dim: Option<u16>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct SchemaResponse {
+    pub table: String,
+    pub columns: Vec<ColumnInfo>,
+}

@@ -1,21 +1,38 @@
 //! HTTP-level integration tests, driving the router in-process via `tower::oneshot` (no real
 //! socket). Exercises auth, the table/row lifecycle, and a hybrid query end to end.
 
+use std::sync::Arc;
+
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
 use ll_query::Database;
+use ll_server::nl::{BoxFuture, LlmClient};
 use ll_server::{router, AppState};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
 fn app_with_keys(tag: &str, keys: Vec<String>) -> Router {
+    router(AppState::new(fresh_db(tag), keys))
+}
+
+fn fresh_db(tag: &str) -> Database {
     let dir = std::env::temp_dir().join(format!("ll_api_{tag}_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let db = Database::create(&dir).unwrap();
-    router(AppState::new(db, keys))
+    Database::create(&dir).unwrap()
+}
+
+/// A canned LLM backend: returns a fixed structured query regardless of the prompt — so the
+/// NL endpoint's compile-and-execute path is testable without a network call.
+struct MockLlm(Value);
+
+impl LlmClient for MockLlm {
+    fn translate<'a>(&'a self, _system: String, _user: String, _schema: Value) -> BoxFuture<'a, Result<Value, String>> {
+        let v = self.0.clone();
+        Box::pin(async move { Ok(v) })
+    }
 }
 
 /// Issue one request and return `(status, json_body)`.
@@ -141,6 +158,76 @@ async fn table_row_lifecycle_and_hybrid_query() {
     assert_eq!(b["applied"], true);
     let (_s, b) = call(&app, "DELETE", &format!("/v1/tables/docs/rows/{id1}"), k, None).await;
     assert_eq!(b["applied"], false);
+}
+
+#[tokio::test]
+async fn nl_endpoint_compiles_and_runs_a_query() {
+    // The mock "model" translates English into this structured query.
+    let mock = json!({
+        "k": 5,
+        "text": { "col": "body", "query": "diffusion" },
+        "filters": [ { "col": "year", "op": "ge", "value": { "type": "i64", "value": 2019 } } ]
+    });
+    let state = AppState::new(fresh_db("nl"), vec![]).with_llm(Arc::new(MockLlm(mock.clone())));
+    let app = router(state);
+    let k = None;
+
+    // Set up the table + a matching and a non-matching row.
+    call(
+        &app,
+        "POST",
+        "/v1/tables",
+        k,
+        Some(json!({"name":"docs","columns":[{"name":"body","kind":"text"},{"name":"year","kind":"i64"}]})),
+    )
+    .await;
+    let (_s, b1) = call(&app, "POST", "/v1/tables/docs/rows", k, Some(json!({"values":{"body":{"type":"utf8","value":"a diffusion paper"},"year":{"type":"i64","value":2022}}}))).await;
+    let id1 = b1["row_id"].as_u64().unwrap();
+    call(&app, "POST", "/v1/tables/docs/rows", k, Some(json!({"values":{"body":{"type":"utf8","value":"old survey"},"year":{"type":"i64","value":2010}}}))).await;
+
+    let (status, body) = call(
+        &app,
+        "POST",
+        "/v1/tables/docs/nl",
+        k,
+        Some(json!({"query": "diffusion papers since 2019"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "nl: {body}");
+    // The compiled query is echoed back for transparency...
+    assert_eq!(body["compiled"], mock);
+    // ...and only the qualifying row is returned.
+    let results = body["results"].as_array().unwrap();
+    assert_eq!(results.len(), 1, "nl results: {body}");
+    assert_eq!(results[0]["row_id"].as_u64().unwrap(), id1);
+}
+
+#[tokio::test]
+async fn nl_is_503_when_no_backend_configured() {
+    let app = app_with_keys("nloff", vec![]); // no .with_llm
+    call(&app, "POST", "/v1/tables", None, Some(json!({"name":"t","columns":[{"name":"b","kind":"text"}]}))).await;
+    let (status, _) = call(&app, "POST", "/v1/tables/t/nl", None, Some(json!({"query":"x"}))).await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+}
+
+#[tokio::test]
+async fn schema_endpoint_describes_columns() {
+    let app = app_with_keys("schema", vec![]);
+    call(
+        &app,
+        "POST",
+        "/v1/tables",
+        None,
+        Some(json!({"name":"docs","columns":[{"name":"emb","kind":"vector","dim":3},{"name":"body","kind":"text"}]})),
+    )
+    .await;
+    let (status, body) = call(&app, "GET", "/v1/tables/docs/schema", None, None).await;
+    assert_eq!(status, StatusCode::OK, "schema: {body}");
+    let cols = body["columns"].as_array().unwrap();
+    assert_eq!(cols.len(), 2);
+    let emb = cols.iter().find(|c| c["name"] == "emb").unwrap();
+    assert_eq!(emb["kind"], "vector");
+    assert_eq!(emb["dim"], 3);
 }
 
 #[tokio::test]

@@ -232,6 +232,15 @@ impl Database {
         Ok(id)
     }
 
+    /// The user-defined columns of `table` as `(name, kind)`, or `None` if the table doesn't
+    /// exist. Used to describe a table to clients (and to ground the NL query compiler in the
+    /// real schema).
+    pub fn columns(&self, table: &str) -> Option<Vec<(String, ColumnKind)>> {
+        self.catalog
+            .table(table)
+            .map(|t| t.columns.iter().map(|c| (c.name.clone(), c.kind)).collect())
+    }
+
     /// Insert a row into `table` (values by column name). Returns the assigned row id.
     pub fn insert(&mut self, table: &str, values: &[(&str, Value)]) -> io::Result<u64> {
         let t = self

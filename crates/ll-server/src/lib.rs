@@ -11,6 +11,7 @@
 
 mod dto;
 mod error;
+pub mod nl;
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -27,6 +28,7 @@ use ll_query::{ColumnKind, Database, Value};
 
 use crate::dto::*;
 use crate::error::AppError;
+use crate::nl::LlmClient;
 
 /// The set of accepted API keys, or "open" (no auth) when none are configured.
 enum KeySet {
@@ -46,16 +48,19 @@ impl KeySet {
     }
 }
 
-/// Shared server state: the database behind a read/write lock, plus the accepted keys.
+/// Shared server state: the database behind a read/write lock, the accepted keys, and an
+/// optional LLM backend for natural-language queries.
 #[derive(Clone)]
 pub struct AppState {
     db: Arc<RwLock<Database>>,
     keys: Arc<KeySet>,
+    llm: Option<Arc<dyn LlmClient>>,
 }
 
 impl AppState {
     /// Build state from a database and a list of API keys. An empty list means **open mode**
-    /// (no authentication) — convenient for local development, never for production.
+    /// (no authentication) — convenient for local development, never for production. Natural
+    /// language is disabled until [`with_llm`](Self::with_llm) supplies a backend.
     pub fn new(db: Database, api_keys: Vec<String>) -> Self {
         let keys = if api_keys.is_empty() {
             KeySet::Open
@@ -65,7 +70,14 @@ impl AppState {
         AppState {
             db: Arc::new(RwLock::new(db)),
             keys: Arc::new(keys),
+            llm: None,
         }
+    }
+
+    /// Attach an LLM backend, enabling the `/nl` endpoint.
+    pub fn with_llm(mut self, client: Arc<dyn LlmClient>) -> Self {
+        self.llm = Some(client);
+        self
     }
 
     /// Whether the server is running without authentication.
@@ -86,6 +98,8 @@ pub fn router(state: AppState) -> Router {
         )
         .route("/v1/tables/{table}/query", post(query))
         .route("/v1/tables/{table}/explain", post(explain))
+        .route("/v1/tables/{table}/nl", post(nl_query))
+        .route("/v1/tables/{table}/schema", get(schema))
         .route("/v1/admin/flush", post(flush))
         .route("/v1/admin/compact", post(compact))
         .layer(middleware::from_fn_with_state(state.clone(), auth))
@@ -187,6 +201,58 @@ async fn explain(
     let db = state.db.read().await;
     let plan = db.explain(&table, &q)?;
     Ok(Json(ExplainResponse { plan }))
+}
+
+async fn nl_query(
+    State(state): State<AppState>,
+    Path(table): Path<String>,
+    Json(body): Json<NlRequest>,
+) -> Result<Json<NlResponse>, AppError> {
+    let llm = state
+        .llm
+        .clone()
+        .ok_or_else(|| AppError::Unavailable("natural-language queries are not configured (no LLM backend)".into()))?;
+
+    // Ground the model in the table's real schema.
+    let cols = {
+        let db = state.db.read().await;
+        db.columns(&table).ok_or_else(|| AppError::NotFound(format!("no such table: {table}")))?
+    };
+    let system = nl::system_prompt(&table, &cols);
+    let schema = nl::query_tool_schema();
+
+    // Compile NL → structured query (the model must call the tool; we get its input back).
+    let compiled = llm
+        .translate(system, body.query, schema)
+        .await
+        .map_err(AppError::Internal)?;
+    let req: QueryRequest = serde_json::from_value(compiled.clone())
+        .map_err(|e| AppError::Internal(format!("model produced an invalid query: {e}")))?;
+    let q = req.to_hybrid().map_err(AppError::BadRequest)?;
+
+    let db = state.db.read().await;
+    let results = db
+        .query(&table, &q)?
+        .into_iter()
+        .map(|(row_id, score)| Hit { row_id, score })
+        .collect();
+    Ok(Json(NlResponse { compiled, results }))
+}
+
+async fn schema(
+    State(state): State<AppState>,
+    Path(table): Path<String>,
+) -> Result<Json<SchemaResponse>, AppError> {
+    let db = state.db.read().await;
+    let cols = db.columns(&table).ok_or_else(|| AppError::NotFound(format!("no such table: {table}")))?;
+    let columns = cols
+        .into_iter()
+        .map(|(name, kind)| {
+            let (label, dim) = nl::kind_label(kind);
+            ColumnInfo { name, kind: label.to_string(), dim }
+        })
+        .collect();
+    Ok(Json(SchemaResponse { table, columns }))
 }
 
 async fn flush(State(state): State<AppState>) -> Result<Json<serde_json::Value>, AppError> {

@@ -355,10 +355,38 @@ curl -XPOST localhost:8080/v1/tables/docs/query -H 'authorization: Bearer secret
   -d '{"k":5,"vector":{"col":"embedding","query":[0,0]},"text":{"col":"body","query":"diffusion"},"filters":[{"col":"year","op":"ge","value":{"type":"i64","value":2019}}]}'
 ```
 
-Endpoints (all under `/v1`, bearer-auth except `/health`): `POST /tables`, `POST|PATCH|DELETE
-/tables/{t}/rows[/{id}]`, `POST /tables/{t}/query`, `POST /tables/{t}/explain`, `POST
-/admin/flush`, `POST /admin/compact`. TLS and per-tenant isolation are reverse-proxy / later
-concerns; gRPC and a SQL/NL frontend are planned on top of the same `Database`.
+Endpoints (all under `/v1`, bearer-auth except `/health`): `POST /tables`, `GET
+/tables/{t}/schema`, `POST|PATCH|DELETE /tables/{t}/rows[/{id}]`, `POST /tables/{t}/query`,
+`POST /tables/{t}/explain`, `POST /tables/{t}/nl`, `POST /admin/flush`, `POST /admin/compact`.
+TLS and per-tenant isolation are reverse-proxy / later concerns; gRPC and a SQL frontend are
+planned on top of the same `Database`.
+
+### Ask in English
+
+Set `ANTHROPIC_API_KEY` and the `/nl` endpoint compiles natural language into a structured
+hybrid query, grounded in the table's real schema (it can only use columns that exist), runs
+it, and echoes the compiled query back for transparency:
+
+```sh
+curl -XPOST localhost:8080/v1/tables/docs/nl -H 'authorization: Bearer secret' -H 'content-type: application/json' \
+  -d '{"query": "diffusion papers since 2019"}'
+# → {"compiled": {"k":10,"text":{"col":"body","query":"diffusion"},
+#                 "filters":[{"col":"year","op":"ge","value":{"type":"i64","value":2019}}]},
+#    "results": [ ... ]}
+```
+
+NL is a thin, schema-grounded translation step — not a storage mode — and lowers onto the same
+`HybridQuery` IR as the SDK and (later) SQL. It covers text + scalar + graph clauses today;
+semantic *vector* search from natural language needs an embedding step (a pluggable embedder
+is the next increment).
+
+### Docker
+
+```sh
+docker build -t ll-server .
+docker run -p 8080:8080 -v ll-data:/data \
+  -e LL_API_KEYS=secret -e ANTHROPIC_API_KEY=sk-... ll-server
+```
 
 ## Build
 

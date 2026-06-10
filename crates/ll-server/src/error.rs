@@ -13,6 +13,8 @@ pub enum AppError {
     Unauthorized,
     /// Table/column/row not found.
     NotFound(String),
+    /// A feature is not configured (e.g. NL queries with no LLM backend).
+    Unavailable(String),
     /// An engine I/O error.
     Internal(String),
 }
@@ -23,6 +25,7 @@ impl AppError {
             AppError::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
             AppError::Unauthorized => (StatusCode::UNAUTHORIZED, "missing or invalid API key"),
             AppError::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            AppError::Unavailable(m) => (StatusCode::SERVICE_UNAVAILABLE, m),
             AppError::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         }
     }
