@@ -6,12 +6,17 @@
 //! - `LL_BIND`       — listen address (default `127.0.0.1:8080`).
 //! - `LL_ADMIN_KEY`  — bearer key for the control plane (`/v1/tenants…`). If unset, the
 //!   control plane runs **open** (no auth) and logs a warning — dev only.
+//! - `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` — provider LLM for `/nl` (shared across tenants).
+//! - `LL_EMBED_KEY` / `LL_EMBED_URL` / `LL_EMBED_MODEL` — provider embedder for `semantic` /
+//!   `embed` (shared across tenants; the operator's credentials, billed via usage).
 
 use std::net::SocketAddr;
 use std::sync::Arc;
 
 use ll_cloud::control::ControlPlane;
 use ll_cloud::router;
+use ll_server::embed::HttpEmbedder;
+use ll_server::nl::AnthropicClient;
 
 #[tokio::main]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -19,13 +24,34 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let bind = std::env::var("LL_BIND").unwrap_or_else(|_| "127.0.0.1:8080".to_string());
     let admin_key = std::env::var("LL_ADMIN_KEY").ok().filter(|k| !k.is_empty());
 
-    let control = ControlPlane::open(&dir, admin_key)?;
+    let mut control = ControlPlane::open(&dir, admin_key)?;
     if control.admin_open() {
         eprintln!(
             "WARNING: LL_ADMIN_KEY is unset — the control plane is OPEN (anyone can create/delete \
              tenants). Set LL_ADMIN_KEY before exposing this server."
         );
     }
+
+    // Provider-level NL/embedding, shared across tenants.
+    let nl_on = match std::env::var("ANTHROPIC_API_KEY") {
+        Ok(k) if !k.is_empty() => {
+            control = control.with_llm(Arc::new(AnthropicClient::new(k, std::env::var("ANTHROPIC_MODEL").ok())));
+            true
+        }
+        _ => false,
+    };
+    let embed_on = match std::env::var("LL_EMBED_KEY") {
+        Ok(k) if !k.is_empty() => {
+            let url = std::env::var("LL_EMBED_URL").unwrap_or_else(|_| "https://api.voyageai.com/v1/embeddings".to_string());
+            let model = std::env::var("LL_EMBED_MODEL").unwrap_or_else(|_| "voyage-3-lite".to_string());
+            control = control.with_embedder(Arc::new(HttpEmbedder::new(url, k, model)));
+            true
+        }
+        _ => false,
+    };
+    eprintln!("per-tenant /nl: {}", if nl_on { "enabled" } else { "disabled (set ANTHROPIC_API_KEY)" });
+    eprintln!("per-tenant semantic/embed: {}", if embed_on { "enabled" } else { "disabled (set LL_EMBED_KEY)" });
+
     let state = Arc::new(control);
 
     let addr: SocketAddr = bind.parse()?;

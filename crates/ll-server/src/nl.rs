@@ -15,7 +15,27 @@
 use ll_query::ColumnKind;
 use serde_json::{json, Value};
 
+use crate::dto::QueryRequest;
+use crate::error::AppError;
 pub use crate::BoxFuture;
+
+/// Compile a natural-language request into a structured [`QueryRequest`] via the LLM, grounded
+/// in the table's real schema. Returns the model's raw tool input (for transparency) alongside
+/// the parsed request. The caller still resolves any `semantic` clause and runs the query.
+pub async fn compile(
+    llm: &dyn LlmClient,
+    table: &str,
+    cols: &[(String, ColumnKind)],
+    semantic_enabled: bool,
+    user_query: String,
+) -> Result<(Value, QueryRequest), AppError> {
+    let system = system_prompt(table, cols, semantic_enabled);
+    let schema = query_tool_schema(semantic_enabled);
+    let compiled = llm.translate(system, user_query, schema).await.map_err(AppError::Internal)?;
+    let req: QueryRequest = serde_json::from_value(compiled.clone())
+        .map_err(|e| AppError::Internal(format!("model produced an invalid query: {e}")))?;
+    Ok((compiled, req))
+}
 
 /// A backend that turns a natural-language request into a structured query object.
 ///

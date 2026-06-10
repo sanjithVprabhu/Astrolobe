@@ -7,9 +7,38 @@ use axum::Router;
 use http_body_util::BodyExt;
 use ll_cloud::control::ControlPlane;
 use ll_cloud::router;
+use ll_server::embed::Embedder;
+use ll_server::nl::{BoxFuture, LlmClient};
 use serde_json::{json, Value};
 use std::sync::Arc;
 use tower::ServiceExt;
+
+/// Deterministic embedder: every text → a fixed 2-d vector.
+struct MockEmbedder(Vec<f32>);
+impl Embedder for MockEmbedder {
+    fn embed<'a>(&'a self, texts: Vec<String>) -> BoxFuture<'a, Result<Vec<Vec<f32>>, String>> {
+        let v = self.0.clone();
+        Box::pin(async move { Ok(texts.iter().map(|_| v.clone()).collect()) })
+    }
+}
+
+/// Canned LLM: always returns the same compiled structured query.
+struct MockLlm(Value);
+impl LlmClient for MockLlm {
+    fn translate<'a>(&'a self, _s: String, _u: String, _sc: Value) -> BoxFuture<'a, Result<Value, String>> {
+        let v = self.0.clone();
+        Box::pin(async move { Ok(v) })
+    }
+}
+
+/// A cloud app with provider-level mock NL + embedding wired in.
+fn app_ai(dir: &std::path::Path, admin: Option<&str>) -> Router {
+    let cp = ControlPlane::open(dir, admin.map(|s| s.to_string()))
+        .unwrap()
+        .with_embedder(Arc::new(MockEmbedder(vec![1.0, 0.0])))
+        .with_llm(Arc::new(MockLlm(json!({"k": 5, "semantic": {"col": "v", "text": "anything"}}))));
+    router(Arc::new(cp))
+}
 
 fn root(tag: &str) -> std::path::PathBuf {
     let d = std::env::temp_dir().join(format!("ll_cloud_{tag}_{}", std::process::id()));
@@ -168,6 +197,44 @@ async fn registry_and_data_survive_restart() {
     let (s, b) = call(&app2, "GET", "/v1/tenants/acme", Some("adm"), None).await;
     assert_eq!(s, StatusCode::OK);
     assert_eq!(b["rows"], 1, "boot row-count recompute: {b}");
+}
+
+#[tokio::test]
+async fn per_tenant_semantic_and_embed_work() {
+    let dir = root("ai");
+    let app = app_ai(&dir, Some("adm"));
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+
+    // Table with a 2-d vector column (matches the mock embedder's output).
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"docs","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+    // embed-on-insert: send text, server embeds it to [1,0].
+    let (s, b) = call(&app, "POST", "/v1/tables/docs/rows", Some(&k), Some(json!({"values":{"v":{"type":"embed","value":"hello"}}}))).await;
+    assert_eq!(s, StatusCode::OK, "embed-insert: {b}");
+    let near = b["row_id"].as_u64().unwrap();
+    call(&app, "POST", "/v1/tables/docs/rows", Some(&k), Some(json!({"values":{"v":{"type":"vector","value":[10.0,0.0]}}}))).await;
+
+    // semantic query: embedder maps text -> [1,0], so the embedded row ranks first.
+    let (s, b) = call(&app, "POST", "/v1/tables/docs/query", Some(&k), Some(json!({"k":1,"semantic":{"col":"v","text":"whatever"}}))).await;
+    assert_eq!(s, StatusCode::OK, "semantic: {b}");
+    assert_eq!(b["results"][0]["row_id"].as_u64().unwrap(), near);
+
+    // NL query: the mock model emits a semantic clause; the server embeds + runs it.
+    let (s, b) = call(&app, "POST", "/v1/tables/docs/nl", Some(&k), Some(json!({"query":"things like hello"}))).await;
+    assert_eq!(s, StatusCode::OK, "nl: {b}");
+    assert!(b["compiled"]["semantic"].is_object(), "nl compiled: {b}");
+    assert_eq!(b["results"][0]["row_id"].as_u64().unwrap(), near);
+}
+
+#[tokio::test]
+async fn semantic_is_503_without_a_configured_embedder() {
+    let dir = root("noai");
+    let app = app(&dir, Some("adm")); // no embedder/llm
+    let k = provision(&app, Some("adm"), "acme", json!({})).await;
+    call(&app, "POST", "/v1/tables", Some(&k), Some(json!({"name":"d","columns":[{"name":"v","kind":"vector","dim":2}]}))).await;
+    let (s, _) = call(&app, "POST", "/v1/tables/d/query", Some(&k), Some(json!({"k":1,"semantic":{"col":"v","text":"x"}}))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
+    let (s, _) = call(&app, "POST", "/v1/tables/d/nl", Some(&k), Some(json!({"query":"x"}))).await;
+    assert_eq!(s, StatusCode::SERVICE_UNAVAILABLE);
 }
 
 #[tokio::test]

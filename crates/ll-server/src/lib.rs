@@ -100,21 +100,6 @@ impl AppState {
     pub fn is_open(&self) -> bool {
         self.keys.is_open()
     }
-
-    /// Embed a single text, or 503 if no embedder is configured.
-    async fn embed_one(&self, text: String) -> Result<Vec<f32>, AppError> {
-        let mut v = self.embed_many(vec![text]).await?;
-        v.pop().ok_or_else(|| AppError::Internal("embedder returned no vector".into()))
-    }
-
-    /// Embed a batch of texts, or 503 if no embedder is configured.
-    async fn embed_many(&self, texts: Vec<String>) -> Result<Vec<Vec<f32>>, AppError> {
-        let embedder = self
-            .embedder
-            .as_ref()
-            .ok_or_else(|| AppError::Unavailable("embedding is not configured (no embedder backend)".into()))?;
-        embedder.embed(texts).await.map_err(AppError::Internal)
-    }
 }
 
 /// Build the full router: an unauthenticated `/v1/health` plus the API surface behind the
@@ -201,90 +186,42 @@ async fn update_row(
     Ok(Json(MutateResponse { applied }))
 }
 
-/// The declared dimension of vector column `name`, or `None` if it isn't a vector column.
-fn vector_dim(cols: &[(String, ColumnKind)], name: &str) -> Option<u16> {
-    cols.iter().find(|(n, _)| n == name).and_then(|(_, k)| match k {
-        ColumnKind::Vector(d) => Some(*d),
-        _ => None,
-    })
-}
-
 /// Snapshot a table's columns (drops the read lock before any network/embed await).
 async fn table_columns(state: &AppState, table: &str) -> Result<Vec<(String, ColumnKind)>, AppError> {
     let db = state.db.read().await;
     db.columns(table).ok_or_else(|| AppError::NotFound(format!("no such table: {table}")))
 }
 
-/// Pre-embed check: the target must be a vector column (so we don't spend a paid embed call on
-/// an `embed`/`semantic` request aimed at a non-vector column). Returns its declared dimension.
-fn require_vector_col(cols: &[(String, ColumnKind)], col: &str) -> Result<u16, AppError> {
-    vector_dim(cols, col).ok_or_else(|| {
-        AppError::BadRequest(format!(
-            "`{col}` is not a vector column; `embed`/`semantic` only apply to vector columns"
-        ))
-    })
-}
-
-/// Post-embed dimension guard: an embedded vector's length must match its target column's
-/// declared dimension, or the vector index would silently ignore it (wrong-length vectors are
-/// dropped), making semantic search mysteriously return nothing. We turn that silent failure
-/// into a clear 400.
-fn check_dim(col: &str, want: u16, got: usize) -> Result<(), AppError> {
-    if want as usize != got {
-        return Err(AppError::BadRequest(format!(
-            "embedder produced {got}-dimensional vectors but column `{col}` is {want}-dimensional — \
-             set LL_EMBED_MODEL to a model whose output dimension is {want}"
-        )));
-    }
-    Ok(())
-}
-
-/// Replace any `{"type":"embed","value":"text"}` row values with the embedded vector, in one
-/// batched embedder call. No-op if the row has no embed values. Validates each embedded
-/// vector's dimension against its target column.
+/// Replace `{"type":"embed",...}` row values with embedded vectors (delegates to the shared
+/// `embed` helper). 503 if any embed value is present but no embedder is configured.
 async fn resolve_row_embeds(
     state: &AppState,
     table: &str,
     values: &mut std::collections::HashMap<String, ApiValue>,
 ) -> Result<(), AppError> {
-    let mut cols: Vec<String> = Vec::new();
-    let mut texts: Vec<String> = Vec::new();
-    for (name, v) in values.iter() {
-        if let ApiValue::Embed(text) = v {
-            cols.push(name.clone());
-            texts.push(text.clone());
-        }
-    }
-    if texts.is_empty() {
+    if !values.values().any(|v| matches!(v, ApiValue::Embed(_))) {
         return Ok(());
     }
-    let schema = table_columns(state, table).await?;
-    // Validate every target is a vector column *before* paying for the embed batch.
-    let wants: Vec<u16> = cols.iter().map(|c| require_vector_col(&schema, c)).collect::<Result<_, _>>()?;
-    let vectors = state.embed_many(texts).await?;
-    for ((col, want), vec) in cols.into_iter().zip(wants).zip(vectors) {
-        check_dim(&col, want, vec.len())?;
-        values.insert(col, ApiValue::Vector(vec));
-    }
-    Ok(())
+    let embedder = state
+        .embedder
+        .clone()
+        .ok_or_else(|| AppError::Unavailable("embedding is not configured (no embedder backend)".into()))?;
+    let cols = table_columns(state, table).await?;
+    embed::embed_row_values(embedder.as_ref(), &cols, values).await
 }
 
-/// If the query carries a `semantic` clause, embed its text into the `vector` clause. Errors
-/// if both are set (ambiguous), no embedder is configured, or the embedding's dimension does
-/// not match the target column.
+/// Resolve a query's `semantic` clause into its `vector` clause (delegates to the shared
+/// `embed` helper). 503 if `semantic` is present but no embedder is configured.
 async fn resolve_semantic(state: &AppState, table: &str, req: &mut QueryRequest) -> Result<(), AppError> {
-    let Some(sem) = req.semantic.take() else {
+    if req.semantic.is_none() {
         return Ok(());
-    };
-    if req.vector.is_some() {
-        return Err(AppError::BadRequest("provide either `vector` or `semantic`, not both".into()));
     }
-    let schema = table_columns(state, table).await?;
-    let want = require_vector_col(&schema, &sem.col)?; // reject before paying for the embed
-    let query = state.embed_one(sem.text).await?;
-    check_dim(&sem.col, want, query.len())?;
-    req.vector = Some(VectorClause { col: sem.col, query });
-    Ok(())
+    let embedder = state
+        .embedder
+        .clone()
+        .ok_or_else(|| AppError::Unavailable("semantic search is not configured (no embedder backend)".into()))?;
+    let cols = table_columns(state, table).await?;
+    embed::resolve_semantic_clause(embedder.as_ref(), &cols, req).await
 }
 
 async fn delete_row(
@@ -334,23 +271,11 @@ async fn nl_query(
         .clone()
         .ok_or_else(|| AppError::Unavailable("natural-language queries are not configured (no LLM backend)".into()))?;
 
-    // Ground the model in the table's real schema.
-    let cols = {
-        let db = state.db.read().await;
-        db.columns(&table).ok_or_else(|| AppError::NotFound(format!("no such table: {table}")))?
-    };
+    // Ground the model in the table's real schema, then compile NL → structured query.
+    let cols = table_columns(&state, &table).await?;
     let semantic_enabled = state.embedder.is_some();
-    let system = nl::system_prompt(&table, &cols, semantic_enabled);
-    let schema = nl::query_tool_schema(semantic_enabled);
-
-    // Compile NL → structured query (the model must call the tool; we get its input back).
-    let compiled = llm
-        .translate(system, body.query, schema)
-        .await
-        .map_err(AppError::Internal)?;
-    let mut req: QueryRequest = serde_json::from_value(compiled.clone())
-        .map_err(|e| AppError::Internal(format!("model produced an invalid query: {e}")))?;
-    resolve_semantic(&state, &table, &mut req).await?;
+    let (compiled, mut req) = nl::compile(llm.as_ref(), &table, &cols, semantic_enabled, body.query).await?;
+    resolve_semantic(&state, &table, &mut req).await?; // embeds if the model used `semantic`
     let q = req.to_hybrid().map_err(AppError::BadRequest)?;
 
     let db = state.db.read().await;

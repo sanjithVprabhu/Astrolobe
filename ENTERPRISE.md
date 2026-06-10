@@ -59,8 +59,18 @@ curl -sXPOST localhost:8080/v1/tables/docs/query -H "authorization: Bearer $TKEY
 ## Data-plane API (tenant key)
 
 `POST /v1/tables`, `GET /v1/tables/{t}/schema`, `POST|PATCH|DELETE /v1/tables/{t}/rows[/{id}]`,
-`POST /v1/tables/{t}/query`, `POST /v1/tables/{t}/explain`, `POST /v1/maintenance/flush`,
-`POST /v1/maintenance/compact` — identical request/response shapes to `ll-server`.
+`POST /v1/tables/{t}/query`, `POST /v1/tables/{t}/explain`, `POST /v1/tables/{t}/nl`,
+`POST /v1/maintenance/flush`, `POST /v1/maintenance/compact` — identical request/response shapes
+to `ll-server`.
+
+### Natural language + semantic search (provider-level)
+
+NL (`/nl`) and semantic search (`semantic` clause / `embed` row values) are powered by
+**provider-level** LLM + embedding backends — the operator's credentials, shared across all
+tenants and billed via usage — configured with `ANTHROPIC_API_KEY` / `ANTHROPIC_MODEL` and
+`LL_EMBED_KEY` / `LL_EMBED_URL` / `LL_EMBED_MODEL`. Each request is still scoped to the calling
+tenant's database and grounded in that tenant's schema. If a backend isn't configured, the
+relevant feature returns `503`.
 
 ## Quotas
 
@@ -77,10 +87,14 @@ on delete) recomputed from the database at boot. Exceeding either returns `403`.
 
 ## Not yet (roadmap)
 
-- Per-tenant NL/embedding (`/nl`, `semantic`, `embed`) — currently rejected with `503` in cloud
-  mode; the per-tenant LLM/embedder wiring is the next increment (the single-node `ll-server`
-  already has it).
-- RBAC (users/roles within a tenant), audit logging, mTLS, encryption at rest.
+- RBAC (per-key roles within a tenant), audit logging, mTLS, encryption at rest.
 - Rate limiting, usage metering/billing hooks, Prometheus metrics.
+- Backup/restore to object storage (per-tenant snapshots).
 - Distribution / HA (Raft replication, multi-node, failover) — the 99.95% SLA story.
-- API keys are stored in the registry in plaintext; hashing at rest is a near-term hardening.
+
+## Done
+
+- ✅ Multi-tenant control plane + per-tenant isolated databases.
+- ✅ API keys hashed at rest (SHA-256); shown once at issue, never recoverable.
+- ✅ Per-tenant NL + semantic search + embed-on-insert (provider-level backends).
+- ✅ Quotas (`max_tables`, `max_rows`); suspend/activate; restart-safe registry.

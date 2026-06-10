@@ -12,7 +12,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 use ll_query::Database;
+use ll_server::embed::Embedder;
 use ll_server::error::AppError;
+use ll_server::nl::LlmClient;
 use sha2::{Digest, Sha256};
 use tokio::sync::RwLock;
 
@@ -36,7 +38,11 @@ pub struct ControlPlane {
     /// `None` means open admin mode (no admin key) — dev only.
     admin_key: Option<String>,
     tenants: RwLock<HashMap<String, Arc<Tenant>>>,
-    key_index: RwLock<HashMap<String, String>>, // api key -> tenant id
+    key_index: RwLock<HashMap<String, String>>, // api key hash -> tenant id
+    /// Provider-level NL/embedding backends, shared across all tenants (the operator's
+    /// credentials, not the tenant's). `None` disables `/nl` / `semantic` / `embed`.
+    llm: Option<Arc<dyn LlmClient>>,
+    embedder: Option<Arc<dyn Embedder>>,
 }
 
 impl ControlPlane {
@@ -76,7 +82,31 @@ impl ControlPlane {
             admin_key,
             tenants: RwLock::new(tenants),
             key_index: RwLock::new(key_index),
+            llm: None,
+            embedder: None,
         })
+    }
+
+    /// Attach a provider-level LLM backend (enables `/nl` for all tenants).
+    pub fn with_llm(mut self, llm: Arc<dyn LlmClient>) -> Self {
+        self.llm = Some(llm);
+        self
+    }
+
+    /// Attach a provider-level embedding backend (enables `semantic` + `embed` for all tenants).
+    pub fn with_embedder(mut self, embedder: Arc<dyn Embedder>) -> Self {
+        self.embedder = Some(embedder);
+        self
+    }
+
+    pub fn llm(&self) -> Option<Arc<dyn LlmClient>> {
+        self.llm.clone()
+    }
+    pub fn embedder(&self) -> Option<Arc<dyn Embedder>> {
+        self.embedder.clone()
+    }
+    pub fn semantic_enabled(&self) -> bool {
+        self.embedder.is_some()
     }
 
     /// Whether the presented bearer token is the admin key (always true in open admin mode).

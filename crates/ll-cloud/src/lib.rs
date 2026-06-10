@@ -33,6 +33,7 @@ use ll_query::{ColumnKind, Value};
 use ll_server::dto::*;
 use ll_server::error::AppError;
 use ll_server::nl::kind_label;
+use ll_server::{embed, nl};
 
 use crate::control::ControlPlane;
 use crate::tenant::{Provisioned, Quota, Tenant, TenantView};
@@ -59,9 +60,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tables/{table}/rows/{id}", patch(update_row).delete(delete_row))
         .route("/v1/tables/{table}/query", post(query))
         .route("/v1/tables/{table}/explain", post(explain))
+        .route("/v1/tables/{table}/nl", post(nl_query))
         .route("/v1/maintenance/flush", post(flush))
         .route("/v1/maintenance/compact", post(compact))
-        .layer(middleware::from_fn_with_state(state.clone(), tenant_auth));
+        .layer(middleware::from_fn_with_state(state.clone(), tenant_auth))
+        .with_state(state.clone());
 
     Router::new().route("/v1/health", get(health)).merge(control).merge(data)
 }
@@ -164,11 +167,12 @@ async fn create_table(
 }
 
 async fn insert_row(
+    State(state): State<AppState>,
     Extension(tenant): Extension<Arc<Tenant>>,
     Path(table): Path<String>,
-    Json(body): Json<RowRequest>,
+    Json(mut body): Json<RowRequest>,
 ) -> Result<Json<InsertResponse>, AppError> {
-    reject_embed(&body)?;
+    resolve_embeds(&state, &tenant, &table, &mut body.values).await?;
     let quota = tenant.meta.read().await.quota;
     if !quota.rows_ok(tenant.rows.load(Ordering::Relaxed), 1) {
         return Err(AppError::Forbidden(format!("row quota reached ({} rows)", quota.max_rows)));
@@ -184,11 +188,12 @@ async fn insert_row(
 }
 
 async fn update_row(
+    State(state): State<AppState>,
     Extension(tenant): Extension<Arc<Tenant>>,
     Path((table, id)): Path<(String, u64)>,
-    Json(body): Json<RowRequest>,
+    Json(mut body): Json<RowRequest>,
 ) -> Result<Json<MutateResponse>, AppError> {
-    reject_embed(&body)?;
+    resolve_embeds(&state, &tenant, &table, &mut body.values).await?;
     let vals = value_pairs(body);
     let refs: Vec<(&str, Value)> = vals.iter().map(|(n, v)| (n.as_str(), v.clone())).collect();
     let mut db = tenant.db.write().await;
@@ -212,11 +217,12 @@ async fn delete_row(
 }
 
 async fn query(
+    State(state): State<AppState>,
     Extension(tenant): Extension<Arc<Tenant>>,
     Path(table): Path<String>,
-    Json(body): Json<QueryRequest>,
+    Json(mut body): Json<QueryRequest>,
 ) -> Result<Json<QueryResponse>, AppError> {
-    reject_semantic(&body)?;
+    resolve_semantic(&state, &tenant, &table, &mut body).await?;
     let q = body.to_hybrid().map_err(AppError::BadRequest)?;
     let db = tenant.db.read().await;
     let results = db
@@ -228,14 +234,44 @@ async fn query(
 }
 
 async fn explain(
+    State(state): State<AppState>,
     Extension(tenant): Extension<Arc<Tenant>>,
     Path(table): Path<String>,
-    Json(body): Json<QueryRequest>,
+    Json(mut body): Json<QueryRequest>,
 ) -> Result<Json<ExplainResponse>, AppError> {
-    reject_semantic(&body)?;
+    resolve_semantic(&state, &tenant, &table, &mut body).await?;
     let q = body.to_hybrid().map_err(AppError::BadRequest)?;
     let db = tenant.db.read().await;
     Ok(Json(ExplainResponse { plan: db.explain(&table, &q)? }))
+}
+
+async fn nl_query(
+    State(state): State<AppState>,
+    Extension(tenant): Extension<Arc<Tenant>>,
+    Path(table): Path<String>,
+    Json(body): Json<NlRequest>,
+) -> Result<Json<NlResponse>, AppError> {
+    let llm = state
+        .llm()
+        .ok_or_else(|| AppError::Unavailable("natural-language queries are not configured on this deployment".into()))?;
+    let cols = tenant_columns(&tenant, &table).await?;
+    let semantic_enabled = state.semantic_enabled();
+    let (compiled, mut req) = nl::compile(llm.as_ref(), &table, &cols, semantic_enabled, body.query).await?;
+    // If the model used a `semantic` clause, embed it (server-side embedder).
+    if req.semantic.is_some() {
+        let embedder = state
+            .embedder()
+            .ok_or_else(|| AppError::Unavailable("semantic search is not configured on this deployment".into()))?;
+        embed::resolve_semantic_clause(embedder.as_ref(), &cols, &mut req).await?;
+    }
+    let q = req.to_hybrid().map_err(AppError::BadRequest)?;
+    let db = tenant.db.read().await;
+    let results = db
+        .query(&table, &q)?
+        .into_iter()
+        .map(|(row_id, score)| Hit { row_id, score })
+        .collect();
+    Ok(Json(NlResponse { compiled, results }))
 }
 
 async fn schema(
@@ -269,22 +305,42 @@ fn value_pairs(body: RowRequest) -> Vec<(String, Value)> {
     body.values.into_iter().map(|(name, v)| (name, v.into())).collect()
 }
 
-/// NL/embedding aren't wired per-tenant in the cloud plane yet — reject `embed`/`semantic`
-/// loudly instead of silently no-opping (they'd otherwise become a null value / ignored clause).
-fn reject_embed(body: &RowRequest) -> Result<(), AppError> {
-    if body.values.values().any(|v| matches!(v, ApiValue::Embed(_))) {
-        return Err(AppError::Unavailable(
-            "server-side embedding is not enabled on this deployment; send a vector value".into(),
-        ));
-    }
-    Ok(())
+/// A tenant table's columns (read lock dropped before any later embed await).
+async fn tenant_columns(tenant: &Arc<Tenant>, table: &str) -> Result<Vec<(String, ColumnKind)>, AppError> {
+    let db = tenant.db.read().await;
+    db.columns(table).ok_or_else(|| AppError::NotFound(format!("no such table: {table}")))
 }
 
-fn reject_semantic(body: &QueryRequest) -> Result<(), AppError> {
-    if body.semantic.is_some() {
-        return Err(AppError::Unavailable(
-            "semantic (server-side embedding) is not enabled on this deployment; use a vector clause".into(),
-        ));
+/// Embed any `{"type":"embed",...}` row values via the provider embedder (or 503 if none).
+async fn resolve_embeds(
+    state: &AppState,
+    tenant: &Arc<Tenant>,
+    table: &str,
+    values: &mut std::collections::HashMap<String, ApiValue>,
+) -> Result<(), AppError> {
+    if !values.values().any(|v| matches!(v, ApiValue::Embed(_))) {
+        return Ok(());
     }
-    Ok(())
+    let embedder = state
+        .embedder()
+        .ok_or_else(|| AppError::Unavailable("server-side embedding is not enabled on this deployment".into()))?;
+    let cols = tenant_columns(tenant, table).await?;
+    embed::embed_row_values(embedder.as_ref(), &cols, values).await
+}
+
+/// Resolve a query's `semantic` clause into a vector clause via the provider embedder (or 503).
+async fn resolve_semantic(
+    state: &AppState,
+    tenant: &Arc<Tenant>,
+    table: &str,
+    body: &mut QueryRequest,
+) -> Result<(), AppError> {
+    if body.semantic.is_none() {
+        return Ok(());
+    }
+    let embedder = state
+        .embedder()
+        .ok_or_else(|| AppError::Unavailable("semantic search is not enabled on this deployment".into()))?;
+    let cols = tenant_columns(tenant, table).await?;
+    embed::resolve_semantic_clause(embedder.as_ref(), &cols, body).await
 }
