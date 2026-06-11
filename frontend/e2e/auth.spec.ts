@@ -25,7 +25,7 @@ test.describe("Auth flow", () => {
     await page.goto("/login");
     await page.getByLabel("Email").fill(ADMIN_EMAIL);
     await page.getByLabel("Password").fill(ADMIN_PASSWORD);
-    await page.getByRole("button", { name: /continue/i }).click();
+    await page.getByRole("button", { name: /^Continue\s*$/ }).click();
     await expect(page).toHaveURL(/\/dashboard/);
     // The dashboard page renders an h1 with "Dashboard" or similar.
     await expect(page.locator("body")).toBeVisible();
@@ -35,7 +35,7 @@ test.describe("Auth flow", () => {
     await page.goto("/login");
     await page.getByLabel("Email").fill(ADMIN_EMAIL);
     await page.getByLabel("Password").fill("wrong-password");
-    await page.getByRole("button", { name: /continue/i }).click();
+    await page.getByRole("button", { name: /^Continue\s*$/ }).click();
     await expect(page).toHaveURL(/\/login/);
     // Either an error message or the SSO-disabled state — but still on /login.
     await expect(page.locator("body")).toBeVisible();
@@ -46,7 +46,7 @@ test.describe("Auth flow", () => {
     await page.goto("/login");
     await page.getByLabel("Email").fill(ADMIN_EMAIL);
     await page.getByLabel("Password").fill(ADMIN_PASSWORD);
-    await page.getByRole("button", { name: /continue/i }).click();
+    await page.getByRole("button", { name: /^Continue\s*$/ }).click();
     await expect(page).toHaveURL(/\/dashboard/);
 
     // Trigger sign-out via the NextAuth endpoint.
@@ -71,7 +71,7 @@ test.describe("Auth flow", () => {
     await page.goto("/login");
     await page.getByLabel("Email").fill(ADMIN_EMAIL);
     await page.getByLabel("Password").fill(ADMIN_PASSWORD);
-    await page.getByRole("button", { name: /continue/i }).click();
+    await page.getByRole("button", { name: /^Continue\s*$/ }).click();
     await expect(page).toHaveURL(/\/dashboard/);
     // Now revisit /login.
     await page.goto("/login");
