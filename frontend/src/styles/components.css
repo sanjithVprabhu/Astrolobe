@@ -1,0 +1,1556 @@
+/* =====================================================================
+   Astrolobe · Components
+   ---------------------------------------------------------------------
+   Source of truth:
+     /Frontend/frontendDocs/AstrolobeDocs/components.md  (504 lines)
+
+   Ten component families + compose patterns. All values are --as-*
+   tokens from globals.css — never inline hex. Components inherit
+   color from [data-theme="dark"|"light"] on the document root.
+
+   File organisation (this file):
+     §0   Keyframes (as-pulse-ring, as-spin)
+     §1   Buttons  (primary, secondary, ghost, destructive, command)
+     §2   Inputs   (field, label, input, textarea, composer, help)
+     §3   Chips, kbd, count
+     §4   Cards    (default, interactive, ghost, hitl)
+     §5   Bubbles  (user, agent, plan, streaming, error)
+     §6   KPI rows + sparkline
+     §7   Blocks   (code, EXPLAIN, file row, syslog, toast, divider)
+     §8   Avatar, brand mark, pulse
+     §9   Icons    (as-ico, as-ico--sm, as-ico--lg)
+     §10  Compose patterns (thread, field, card, kpi-strip, btn-group)
+
+   Rules (from the spec, §9 of design-system.md):
+     1. Never inline a hex.
+     2. Never invent a token name.
+     3. Prefer flex/grid + gap over per-element margins.
+     4. Code blocks are always dark — --as-code-bg stays dark in light.
+     5. The italic clause is rare.
+     6. Brass is rare. One brass affordance per visual group.
+   ===================================================================== */
+
+
+/* =====================================================================
+   §0 · Keyframes
+   ---------------------------------------------------------------------
+   Two animations only. `as-pulse-ring` is the brass dot ring used for
+   live/streaming/embedding indicators. `as-spin` is the 14px brass
+   ring inside a [data-loading] button.
+   ===================================================================== */
+
+@keyframes as-pulse-ring {
+  0% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 var(--as-accent-line);
+    opacity: 1;
+  }
+  70% {
+    transform: scale(1);
+    box-shadow: 0 0 0 8px transparent;
+    opacity: 0;
+  }
+  100% {
+    transform: scale(1);
+    box-shadow: 0 0 0 0 transparent;
+    opacity: 0;
+  }
+}
+
+@keyframes as-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+
+/* =====================================================================
+   §1 · Buttons
+   ---------------------------------------------------------------------
+   Variants: primary · secondary · ghost · destructive · command
+   Sizes:    sm · md (default) · lg · icon
+   States:   :hover · :focus-visible · :active · :disabled · [data-loading]
+   ===================================================================== */
+
+.as-btn {
+  /* Local subclassing variables — descendants read these, never the
+     concrete values. The variants below only flip the tokens. */
+  --_btn-bg:         transparent;
+  --_btn-fg:         var(--as-text-primary);
+  --_btn-border:     var(--as-line-strong);
+  --_btn-bg-hover:   var(--as-surface-3);
+  --_btn-bg-active:  var(--as-surface-2);
+  --_btn-fg-active:  var(--as-text-primary);
+  --_btn-radius:     var(--as-radius-md);
+  --_btn-pad-y:      var(--as-space-2);
+  --_btn-pad-x:      var(--as-space-5);
+  --_btn-font-size:  var(--as-text-13);
+  --_btn-height:     32px;
+  --_btn-min-w:      auto;
+
+  appearance: none;
+  -webkit-appearance: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--as-space-2);
+  height: var(--_btn-height);
+  min-width: var(--_btn-min-w);
+  padding: 0 var(--_btn-pad-x);
+  background: var(--_btn-bg);
+  color: var(--_btn-fg);
+  border: 1px solid var(--_btn-border);
+  border-radius: var(--_btn-radius);
+  font-family: var(--as-font-sans);
+  font-size: var(--_btn-font-size);
+  font-weight: var(--as-weight-medium);
+  line-height: 1;
+  letter-spacing: var(--_btn-tracking, 0em);
+  text-decoration: none;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    background var(--as-dur-quick) var(--as-ease-default),
+    color      var(--as-dur-quick) var(--as-ease-default),
+    border-color var(--as-dur-quick) var(--as-ease-default),
+    box-shadow  var(--as-dur-quick) var(--as-ease-default),
+    transform   var(--as-dur-instant) var(--as-ease-default);
+}
+
+.as-btn:hover {
+  background: var(--_btn-bg-hover);
+}
+
+.as-btn:active {
+  background: var(--_btn-bg-active);
+  color: var(--_btn-fg-active);
+  transform: translateY(0.5px);
+}
+
+.as-btn:focus {
+  outline: none;
+}
+
+.as-btn:focus-visible {
+  box-shadow: 0 0 0 3px var(--as-focus-ring);
+  border-color: var(--as-accent-line);
+}
+
+.as-btn:disabled,
+.as-btn[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+  pointer-events: none;
+}
+
+/* Variants ---------------------------------------------------------------- */
+
+/* primary — brass fill, dark ink text, semibold.
+   One per visual group. */
+.as-btn--primary {
+  --_btn-bg:         var(--as-accent);
+  --_btn-fg:         var(--as-text-on-accent);
+  --_btn-border:     var(--as-accent);
+  --_btn-bg-hover:   var(--as-accent-pressed);
+  --_btn-bg-active:  var(--as-accent-pressed);
+  --_btn-fg-active:  var(--as-text-on-accent);
+  --_btn-tracking:   -0.005em;
+  font-weight: var(--as-weight-semibold);
+}
+
+/* secondary — surface-1 with hairline border. */
+.as-btn--secondary {
+  --_btn-bg:         var(--as-surface-1);
+  --_btn-fg:         var(--as-text-primary);
+  --_btn-border:     var(--as-line);
+  --_btn-bg-hover:   var(--as-surface-3);
+  --_btn-bg-active:  var(--as-surface-2);
+  --_btn-fg-active:  var(--as-text-primary);
+}
+
+/* ghost — no border, transparent. Default for icon-only. */
+.as-btn--ghost {
+  --_btn-bg:         transparent;
+  --_btn-fg:         var(--as-text-secondary);
+  --_btn-border:     transparent;
+  --_btn-bg-hover:   var(--as-surface-3);
+  --_btn-bg-active:  var(--as-surface-2);
+  --_btn-fg-active:  var(--as-text-primary);
+}
+
+/* destructive — critical-tinted border + hover bg. */
+.as-btn--destructive {
+  --_btn-bg:         transparent;
+  --_btn-fg:         var(--as-critical);
+  --_btn-border:     var(--as-critical);
+  --_btn-bg-hover:   var(--as-surface-3);
+  --_btn-bg-active:  var(--as-surface-2);
+  --_btn-fg-active:  var(--as-critical);
+}
+
+/* command — mono uppercase, sharper radius. Workbench/composer "Run". */
+.as-btn--command {
+  --_btn-bg:         var(--as-accent);
+  --_btn-fg:         var(--as-text-on-accent);
+  --_btn-border:     var(--as-accent);
+  --_btn-bg-hover:   var(--as-accent-pressed);
+  --_btn-bg-active:  var(--as-accent-pressed);
+  --_btn-fg-active:  var(--as-text-on-accent);
+  --_btn-radius:     var(--as-radius-sm);
+  --_btn-pad-x:      var(--as-space-6);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-12);
+  font-weight: var(--as-weight-semibold);
+  letter-spacing: var(--as-tracking-eyebrow);
+  text-transform: uppercase;
+  height: 36px;
+}
+
+/* Sizes ------------------------------------------------------------------- */
+
+.as-btn--sm {
+  --_btn-pad-y:     var(--as-space-1);
+  --_btn-pad-x:     var(--as-space-4);
+  --_btn-font-size: var(--as-text-12);
+  --_btn-height:    26px;
+}
+
+.as-btn--md {
+  /* The default — declared so consumers can opt in explicitly. */
+  --_btn-height: 32px;
+}
+
+.as-btn--lg {
+  --_btn-pad-x:     var(--as-space-6);
+  --_btn-font-size: var(--as-text-14);
+  --_btn-height:    40px;
+}
+
+/* icon — square. Default 32×32 (sm 26, lg 40). Pads become 0. */
+.as-btn--icon {
+  --_btn-pad-x: 0;
+  --_btn-min-w: var(--_btn-height);
+  width: var(--_btn-height);
+  aspect-ratio: 1 / 1;
+}
+
+.as-btn--icon.as-btn--sm { --_btn-height: 26px; }
+.as-btn--icon.as-btn--lg { --_btn-height: 40px; }
+
+/* Loading state ----------------------------------------------------------- */
+
+/* Hides the label (anything not the spinner) and spins a 14px brass ring. */
+.as-btn[data-loading="true"] {
+  color: transparent;
+  pointer-events: none;
+  position: relative;
+}
+
+.as-btn[data-loading="true"] > * {
+  visibility: hidden;
+}
+
+.as-btn[data-loading="true"]::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 14px;
+  height: 14px;
+  margin: -7px 0 0 -7px;
+  border: 1.5px solid var(--_btn-fg);
+  border-top-color: transparent;
+  border-radius: var(--as-radius-full);
+  animation: as-spin 720ms linear infinite;
+  visibility: visible;
+}
+
+/* Joined button group ----------------------------------------------------- */
+
+.as-btn-group {
+  display: inline-flex;
+  align-items: stretch;
+  border: 1px solid var(--as-line);
+  border-radius: var(--as-radius-md);
+  background: var(--as-surface-1);
+  overflow: hidden;
+  box-shadow: var(--as-shadow-xs);
+}
+
+.as-btn-group .as-btn {
+  border: 0;
+  border-radius: 0;
+  border-right: 1px solid var(--as-line);
+  background: transparent;
+  --_btn-bg-hover:  var(--as-surface-3);
+  --_btn-bg-active: var(--as-surface-2);
+  box-shadow: none;
+}
+
+.as-btn-group .as-btn:last-child {
+  border-right: 0;
+}
+
+.as-btn-group .as-btn:focus-visible {
+  position: relative;
+  z-index: 1;
+}
+
+
+/* =====================================================================
+   §2 · Inputs
+   ---------------------------------------------------------------------
+   Field is the wrapper (stack of label, input, help). The .as-input
+   shell hosts any control — input, textarea, leading icon, trailing
+   affix. [data-state="error"] turns the whole field critical.
+   ===================================================================== */
+
+.as-field {
+  display: flex;
+  flex-direction: column;
+  gap: var(--as-space-3);
+  min-width: 0;
+}
+
+.as-label {
+  display: inline-block;
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  font-weight: var(--as-weight-medium);
+  letter-spacing: var(--as-tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--as-text-tertiary);
+}
+
+/* Shell around an input/textarea — leading icon + main + affix */
+.as-input {
+  display: flex;
+  align-items: center;
+  gap: var(--as-space-3);
+  height: 36px;
+  padding: 0 var(--as-space-4);
+  background: var(--as-surface-1);
+  color: var(--as-text-primary);
+  border: 1px solid var(--as-line-strong);
+  border-radius: var(--as-radius-sm);
+  transition:
+    border-color var(--as-dur-quick) var(--as-ease-default),
+    box-shadow   var(--as-dur-quick) var(--as-ease-default),
+    background   var(--as-dur-quick) var(--as-ease-default);
+}
+
+.as-input:hover:not(:focus-within) {
+  border-color: var(--as-text-tertiary);
+}
+
+.as-input:focus-within {
+  border-color: var(--as-accent-line);
+  box-shadow: 0 0 0 3px var(--as-focus-ring);
+  outline: none;
+}
+
+/* Disabled state on the field */
+.as-input[aria-disabled="true"],
+.as-input:has(input:disabled),
+.as-input:has(textarea:disabled) {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+/* The actual native control slotted inside .as-input */
+.as-input > input,
+.as-input > textarea {
+  flex: 1 1 auto;
+  min-width: 0;
+  background: transparent;
+  color: inherit;
+  border: 0;
+  outline: none;
+  font-family: inherit;
+  font-size: var(--as-text-14);
+  line-height: var(--as-leading-body);
+  padding: 0;
+}
+
+.as-input > input::placeholder,
+.as-input > textarea::placeholder {
+  color: var(--as-text-tertiary);
+}
+
+.as-input > input:disabled,
+.as-input > textarea:disabled {
+  cursor: not-allowed;
+}
+
+/* Mono variant — IDs, LSNs, file paths, IP CIDRs. */
+.as-input--mono > input,
+.as-input--mono > textarea,
+.as-input--mono {
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-13);
+  letter-spacing: 0;
+}
+
+/* Sizing */
+.as-input--sm {
+  height: 28px;
+  padding: 0 var(--as-space-3);
+  font-size: var(--as-text-13);
+}
+
+.as-input--lg {
+  height: 44px;
+  padding: 0 var(--as-space-5);
+  font-size: var(--as-text-15);
+}
+
+/* Trailing mini-text inside the input (e.g. `.astrolabe.cloud`, `⌘K`) */
+.as-input-affix {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--as-space-2);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  color: var(--as-text-tertiary);
+  padding-left: var(--as-space-2);
+  border-left: 1px solid var(--as-line);
+  white-space: nowrap;
+  user-select: none;
+}
+
+/* Scrollbar inside the .as-input slot (kept for monospaced flows) */
+.as-input--mono > input,
+.as-input--mono > textarea,
+.as-input-affix {
+  scrollbar-width: thin;
+  scrollbar-color: var(--as-scrollbar) transparent;
+}
+
+.as-input--mono > input::-webkit-scrollbar,
+.as-input--mono > textarea::-webkit-scrollbar,
+.as-input-affix::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.as-input--mono > input::-webkit-scrollbar-thumb,
+.as-input--mono > textarea::-webkit-scrollbar-thumb,
+.as-input-affix::-webkit-scrollbar-thumb {
+  background: var(--as-scrollbar);
+  border-radius: var(--as-radius-full);
+}
+
+.as-input--mono > input::-webkit-scrollbar-thumb:hover,
+.as-input--mono > textarea::-webkit-scrollbar-thumb:hover,
+.as-input-affix::-webkit-scrollbar-thumb:hover {
+  background: var(--as-scrollbar-hover);
+}
+
+/* Textarea — keeps the shell, switches alignment and min-height */
+.as-textarea {
+  align-items: flex-start;
+  height: auto;
+  min-height: 60px;
+  padding: var(--as-space-3) var(--as-space-4);
+}
+
+.as-textarea > textarea {
+  resize: vertical;
+  line-height: var(--as-leading-body);
+  min-height: 44px;
+}
+
+/* Help text under the field */
+.as-help {
+  font-family: var(--as-font-sans);
+  font-size: var(--as-text-12);
+  line-height: var(--as-leading-mono);
+  color: var(--as-text-tertiary);
+}
+
+.as-help--error {
+  color: var(--as-critical);
+}
+
+/* Error state on the input shell */
+.as-input[data-state="error"],
+.as-field[data-state="error"] .as-input,
+.as-input:has([data-state="error"]) {
+  border-color: var(--as-critical);
+}
+
+.as-input[data-state="error"]:focus-within,
+.as-field[data-state="error"] .as-input:focus-within {
+  border-color: var(--as-critical);
+  box-shadow: 0 0 0 3px var(--as-critical);
+}
+
+/* Command composer -------------------------------------------------------- */
+
+.as-composer {
+  display: flex;
+  flex-direction: column;
+  background: var(--as-surface-1);
+  color: var(--as-text-primary);
+  border: 1px solid var(--as-line-strong);
+  border-radius: var(--as-radius-md);
+  box-shadow: var(--as-shadow-sm);
+  transition:
+    border-color var(--as-dur-quick) var(--as-ease-default),
+    box-shadow   var(--as-dur-quick) var(--as-ease-default);
+  min-height: var(--as-composer-h);
+  overflow: hidden;
+}
+
+.as-composer:focus-within {
+  border-color: var(--as-accent-line);
+  box-shadow: 0 0 0 3px var(--as-focus-ring);
+}
+
+.as-composer-head {
+  padding: var(--as-space-3) var(--as-space-5);
+  border-bottom: 1px solid var(--as-line);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  letter-spacing: var(--as-tracking-mono-cap);
+  text-transform: uppercase;
+  color: var(--as-text-tertiary);
+  background: var(--as-surface-2);
+}
+
+.as-composer-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: var(--as-space-4) var(--as-space-5);
+  display: flex;
+}
+
+.as-composer-body > textarea {
+  flex: 1 1 auto;
+  width: 100%;
+  resize: vertical;
+  background: transparent;
+  color: var(--as-text-primary);
+  border: 0;
+  outline: none;
+  font-family: var(--as-font-sans);
+  font-size: var(--as-text-15);
+  line-height: var(--as-leading-body);
+  padding: 0;
+  min-height: 48px;
+}
+
+.as-composer-body > textarea::placeholder {
+  color: var(--as-text-tertiary);
+}
+
+.as-composer-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--as-space-4);
+  padding: var(--as-space-3) var(--as-space-4);
+  border-top: 1px solid var(--as-line);
+  background: var(--as-surface-2);
+}
+
+.as-composer-actions {
+  display: flex;
+  align-items: center;
+  gap: var(--as-space-2);
+}
+
+
+/* =====================================================================
+   §3 · Chips, pills, kbd, count
+   ---------------------------------------------------------------------
+   Chips are data. 22px tall, 2px radius (sharp), mono caps. Status
+   tints use color-mix. Modality tints use rgba(rgb-tuple, 0.14 / 0.42)
+   per the spec convention.
+   ===================================================================== */
+
+.as-chip {
+  --_chip-bg:      var(--as-surface-2);
+  --_chip-fg:      var(--as-text-secondary);
+  --_chip-border:  var(--as-line);
+
+  display: inline-flex;
+  align-items: center;
+  gap: var(--as-space-2);
+  height: 22px;
+  padding: 0 var(--as-space-3);
+  background: var(--_chip-bg);
+  color: var(--_chip-fg);
+  border: 1px solid var(--_chip-border);
+  border-radius: var(--as-radius-xs);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  font-weight: var(--as-weight-medium);
+  letter-spacing: var(--as-tracking-mono-cap);
+  text-transform: uppercase;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+  vertical-align: middle;
+}
+
+/* Tints via color-mix (supported in all evergreen browsers, 2022+) */
+.as-chip--accent {
+  --_chip-bg:     color-mix(in srgb, var(--as-accent)        14%, transparent);
+  --_chip-fg:     var(--as-accent);
+  --_chip-border: color-mix(in srgb, var(--as-accent)        42%, transparent);
+}
+
+.as-chip--success {
+  --_chip-bg:     color-mix(in srgb, var(--as-success)       14%, transparent);
+  --_chip-fg:     var(--as-success);
+  --_chip-border: color-mix(in srgb, var(--as-success)       42%, transparent);
+}
+
+.as-chip--warn {
+  --_chip-bg:     color-mix(in srgb, var(--as-warn)          14%, transparent);
+  --_chip-fg:     var(--as-warn);
+  --_chip-border: color-mix(in srgb, var(--as-warn)          42%, transparent);
+}
+
+.as-chip--critical {
+  --_chip-bg:     color-mix(in srgb, var(--as-critical)      14%, transparent);
+  --_chip-fg:     var(--as-critical);
+  --_chip-border: color-mix(in srgb, var(--as-critical)      42%, transparent);
+}
+
+.as-chip--info {
+  --_chip-bg:     color-mix(in srgb, var(--as-info)          14%, transparent);
+  --_chip-fg:     var(--as-info);
+  --_chip-border: color-mix(in srgb, var(--as-info)          42%, transparent);
+}
+
+/* Modality tints — use the rgb-tuple + rgba() pattern */
+.as-chip--rel {
+  --_chip-bg:     rgba(var(--as-modal-relational-rgb), 0.14);
+  --_chip-fg:     var(--as-modal-relational);
+  --_chip-border: rgba(var(--as-modal-relational-rgb), 0.42);
+}
+
+.as-chip--vec {
+  --_chip-bg:     rgba(var(--as-modal-vector-rgb),     0.14);
+  --_chip-fg:     var(--as-modal-vector);
+  --_chip-border: rgba(var(--as-modal-vector-rgb),     0.42);
+}
+
+.as-chip--txt {
+  --_chip-bg:     rgba(var(--as-modal-text-rgb),       0.14);
+  --_chip-fg:     var(--as-modal-text);
+  --_chip-border: rgba(var(--as-modal-text-rgb),       0.42);
+}
+
+.as-chip--gph {
+  --_chip-bg:     rgba(var(--as-modal-graph-rgb),      0.14);
+  --_chip-fg:     var(--as-modal-graph);
+  --_chip-border: rgba(var(--as-modal-graph-rgb),      0.42);
+}
+
+/* Size */
+.as-chip--lg {
+  height: 26px;
+  padding: 0 var(--as-space-4);
+  font-size: var(--as-text-12);
+}
+
+/* Status dot inside a chip — inherits currentColor */
+.as-chip-dot {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: var(--as-radius-full);
+  background: currentColor;
+  flex: 0 0 auto;
+}
+
+/* Removable — padding-right collapses around the ✕ button */
+.as-chip--removable {
+  padding-right: var(--as-space-1);
+}
+
+.as-chip-x {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  padding: 0;
+  margin: 0;
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--as-radius-xs);
+  color: var(--as-text-tertiary);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-12);
+  line-height: 1;
+  cursor: pointer;
+  transition:
+    background var(--as-dur-quick) var(--as-ease-default),
+    color      var(--as-dur-quick) var(--as-ease-default);
+}
+
+.as-chip-x:hover {
+  background: var(--as-surface-3);
+  color: var(--as-text-primary);
+}
+
+.as-chip-x:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--as-focus-ring);
+}
+
+/* kbd — key cap. 18px min-width, sharp radius, bottom border 2px. */
+.as-kbd {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 18px;
+  height: 20px;
+  padding: 0 var(--as-space-2);
+  background: var(--as-surface-2);
+  color: var(--as-text-secondary);
+  border: 1px solid var(--as-line-strong);
+  border-bottom-width: 2px;
+  border-radius: var(--as-radius-sm);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  font-weight: var(--as-weight-medium);
+  line-height: 1;
+  user-select: none;
+}
+
+/* count — pill mono number on --as-surface-3 (sidebar nav rows). */
+.as-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 22px;
+  height: 18px;
+  padding: 0 var(--as-space-2);
+  background: var(--as-surface-3);
+  color: var(--as-text-secondary);
+  border-radius: var(--as-radius-full);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  font-weight: var(--as-weight-medium);
+  line-height: 1;
+  user-select: none;
+}
+
+
+/* =====================================================================
+   §4 · Cards
+   ---------------------------------------------------------------------
+   Surface-1 with hairline, lg radius. --interactive lifts on hover.
+   --ghost is transparent. --hitl is the brass-rail "hot card".
+   ===================================================================== */
+
+.as-card {
+  display: flex;
+  flex-direction: column;
+  background: var(--as-surface-1);
+  color: var(--as-text-primary);
+  border: 1px solid var(--as-line);
+  border-radius: var(--as-radius-lg);
+  overflow: hidden;
+  transition:
+    border-color var(--as-dur-quick) var(--as-ease-default),
+    box-shadow   var(--as-dur-quick) var(--as-ease-default),
+    transform    var(--as-dur-quick) var(--as-ease-default);
+}
+
+.as-card-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--as-space-4);
+  padding: var(--as-space-5) var(--as-space-7);
+  border-bottom: 1px solid var(--as-line-faint);
+}
+
+.as-card-title {
+  margin: 0;
+  font-family: var(--as-font-sans);
+  font-size: var(--as-text-18);
+  font-weight: var(--as-weight-semibold);
+  letter-spacing: var(--as-tracking-snug);
+  line-height: var(--as-leading-snug);
+  color: var(--as-text-primary);
+}
+
+.as-card-subtitle {
+  margin-top: var(--as-space-1);
+  font-family: var(--as-font-sans);
+  font-size: var(--as-text-12);
+  color: var(--as-text-tertiary);
+  line-height: var(--as-leading-mono);
+}
+
+.as-card-body {
+  padding: var(--as-space-7);
+  flex: 1 1 auto;
+  min-height: 0;
+}
+
+.as-card-foot {
+  padding: var(--as-space-4) var(--as-space-7);
+  border-top: 1px solid var(--as-line);
+  background: var(--as-surface-2);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--as-space-4);
+}
+
+/* Interactive — adds hover affordance */
+.as-card--interactive {
+  cursor: pointer;
+}
+
+.as-card--interactive:hover {
+  border-color: var(--as-line-strong);
+  box-shadow: var(--as-shadow-md);
+  transform: translateY(-1px);
+}
+
+.as-card--interactive:active {
+  transform: translateY(0);
+  box-shadow: var(--as-shadow-sm);
+}
+
+.as-card--interactive:focus-within {
+  border-color: var(--as-accent-line);
+  box-shadow: 0 0 0 3px var(--as-focus-ring);
+}
+
+/* Ghost — keeps the layout slot, no surface */
+.as-card--ghost {
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+/* HITL — THE hot card. Brass left rail (3px), brass-soft head, glow. */
+.as-card--hitl {
+  position: relative;
+  border-color: var(--as-accent-line);
+  background:
+    linear-gradient(180deg, var(--as-accent-soft) 0%, transparent 50%),
+    var(--as-surface-1);
+  box-shadow: var(--as-shadow-glow);
+}
+
+.as-card--hitl::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  bottom: 0;
+  width: 3px;
+  background: var(--as-accent);
+  border-radius: var(--as-radius-lg) 0 0 var(--as-radius-lg);
+}
+
+.as-card--hitl .as-card-head {
+  background: var(--as-accent-soft);
+  border-bottom-color: var(--as-accent-line);
+}
+
+
+/* =====================================================================
+   §5 · Bubbles · the Command thread vocabulary
+   ---------------------------------------------------------------------
+   .as-bubble is the base. Variants flip alignment, surface, max-width,
+   and a single sharpened corner. .as-bubble--streaming puts a brass
+   pulse dot in the head.
+   ===================================================================== */
+
+.as-bubble {
+  --_bubble-bg:        var(--as-surface-1);
+  --_bubble-fg:        var(--as-text-primary);
+  --_bubble-border:    var(--as-line);
+  --_bubble-radius:    var(--as-radius-lg);
+  --_bubble-max-width: 78%;
+  --_bubble-align:     flex-start;
+
+  display: flex;
+  flex-direction: column;
+  gap: var(--as-space-2);
+  max-width: var(--_bubble-max-width);
+  align-self: var(--_bubble-align);
+  padding: var(--as-space-4) var(--as-space-5);
+  background: var(--_bubble-bg);
+  color: var(--_bubble-fg);
+  border: 1px solid var(--_bubble-border);
+  border-radius: var(--_bubble-radius);
+  font-size: var(--as-text-14);
+  line-height: var(--as-leading-body);
+  word-wrap: break-word;
+  overflow-wrap: anywhere;
+}
+
+.as-bubble-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--as-space-4);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  letter-spacing: var(--as-tracking-mono-cap);
+  text-transform: uppercase;
+  color: var(--as-text-tertiary);
+}
+
+.as-bubble-time {
+  margin-left: auto;
+  color: var(--as-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* User — right-aligned, surface-3, mono 13px. Bottom-right sharpened. */
+.as-bubble--user {
+  --_bubble-bg:     var(--as-surface-3);
+  --_bubble-border: var(--as-line);
+  --_bubble-align:  flex-end;
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-13);
+  line-height: var(--as-leading-mono);
+  border-bottom-right-radius: 0;
+}
+
+/* Agent — left-aligned default. Bottom-left sharpened. */
+.as-bubble--agent {
+  --_bubble-align: flex-start;
+  border-bottom-left-radius: 0;
+}
+
+/* Plan — code surface, mono, 92% max-width. */
+.as-bubble--plan {
+  --_bubble-bg:        var(--as-code-bg);
+  --_bubble-fg:        var(--as-text-primary);
+  --_bubble-border:    var(--as-code-border);
+  --_bubble-max-width: 92%;
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-13);
+  line-height: var(--as-leading-mono);
+  white-space: pre-wrap;
+}
+
+/* Error — critical border + soft fill. */
+.as-bubble--error {
+  --_bubble-bg:     color-mix(in srgb, var(--as-critical) 8%, transparent);
+  --_bubble-border: var(--as-critical);
+  --_bubble-fg:     var(--as-text-primary);
+}
+
+/* Streaming — brass pulse dot in the head. */
+.as-bubble--streaming .as-bubble-head {
+  position: relative;
+  padding-left: var(--as-space-5);
+}
+
+.as-bubble--streaming .as-bubble-head::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 8px;
+  height: 8px;
+  margin-top: -4px;
+  border-radius: var(--as-radius-full);
+  background: var(--as-accent);
+  box-shadow: 0 0 0 0 var(--as-accent-line);
+  animation: as-pulse-ring 1.6s var(--as-ease-out) infinite;
+}
+
+
+/* =====================================================================
+   §6 · KPI rows + sparkline
+   ---------------------------------------------------------------------
+   Vertical stack: label · value (display, tabular) · delta. The strip
+   is a 4-col grid with hairline-faint dividers wrapping the row in
+   card chrome.
+   ===================================================================== */
+
+.as-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: var(--as-space-2);
+  padding: var(--as-space-5) var(--as-space-6);
+  min-width: 0;
+}
+
+.as-kpi-label {
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  font-weight: var(--as-weight-medium);
+  letter-spacing: var(--as-tracking-eyebrow);
+  text-transform: uppercase;
+  color: var(--as-text-tertiary);
+}
+
+.as-kpi-value {
+  font-family: var(--as-font-display);
+  font-size: var(--as-text-36);
+  font-weight: var(--as-weight-medium);
+  line-height: var(--as-leading-tight);
+  letter-spacing: -0.018em;
+  font-variant-numeric: tabular-nums;
+  color: var(--as-text-primary);
+}
+
+.as-kpi-unit {
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-12);
+  font-weight: var(--as-weight-regular);
+  color: var(--as-text-tertiary);
+  margin-left: var(--as-space-1);
+  letter-spacing: 0;
+}
+
+.as-kpi-delta {
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-12);
+  font-weight: var(--as-weight-medium);
+  letter-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.as-kpi-delta--up {
+  color: var(--as-success);
+}
+
+.as-kpi-delta--down {
+  color: var(--as-critical);
+}
+
+.as-kpi-delta--neutral {
+  color: var(--as-text-tertiary);
+}
+
+/* Strip — 4-col grid with hairline-faint dividers + card chrome. */
+.as-kpi-strip {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  background: var(--as-surface-1);
+  border: 1px solid var(--as-line);
+  border-radius: var(--as-radius-md);
+  overflow: hidden;
+}
+
+.as-kpi-strip > .as-kpi {
+  position: relative;
+  padding: var(--as-space-5) var(--as-space-6);
+}
+
+.as-kpi-strip > .as-kpi + .as-kpi::before {
+  content: "";
+  position: absolute;
+  top: var(--as-space-5);
+  bottom: var(--as-space-5);
+  left: 0;
+  width: 1px;
+  background: var(--as-line-faint);
+}
+
+@media (max-width: 720px) {
+  .as-kpi-strip {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .as-kpi-strip > .as-kpi:nth-child(2)::before,
+  .as-kpi-strip > .as-kpi:nth-child(4)::before {
+    display: none;
+  }
+  .as-kpi-strip > .as-kpi:nth-child(odd):not(:first-child)::before {
+    display: none;
+  }
+  .as-kpi-strip > .as-kpi:nth-child(3)::before {
+    display: block;
+  }
+}
+
+/* Sparkline slot — 28px tall. Pages render the SVG inline. */
+.as-spark {
+  display: block;
+  width: 100%;
+  height: 28px;
+  overflow: visible;
+}
+
+
+/* =====================================================================
+   §7 · Blocks · code, EXPLAIN, file row, syslog, toast, divider
+   ---------------------------------------------------------------------
+   Code blocks are always dark. --as-code-bg stays dark in light theme
+   per spec rule #4.
+   ===================================================================== */
+
+/* 7.1 — Code block ----------------------------------------------------- */
+
+.as-block-code {
+  display: flex;
+  flex-direction: column;
+  background: var(--as-code-bg);
+  color: var(--as-text-primary);
+  border: 1px solid var(--as-code-border);
+  border-radius: var(--as-radius-md);
+  overflow: hidden;
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-13);
+  line-height: var(--as-leading-mono);
+}
+
+.as-block-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--as-space-4);
+  padding: var(--as-space-3) var(--as-space-5);
+  border-bottom: 1px solid var(--as-code-border);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  letter-spacing: var(--as-tracking-mono-cap);
+  text-transform: uppercase;
+  color: var(--as-text-tertiary);
+  background: var(--as-code-bg);
+}
+
+.as-block-code pre {
+  margin: 0;
+  padding: var(--as-space-5);
+  overflow-x: auto;
+  font-family: inherit;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: pre;
+}
+
+/* Syntax tokens (intentionally minimal, no full highlighter) */
+.as-tk-kw  { color: var(--as-accent); }                 /* brass — keywords */
+.as-tk-str { color: var(--as-success); }                /* jade — strings */
+.as-tk-num { color: var(--as-modal-text); }             /* violet — numbers */
+.as-tk-com { color: var(--as-text-tertiary); font-style: italic; } /* dim italic */
+.as-tk-fn  { color: var(--as-text-secondary); }        /* slate — function names */
+.as-tk-pun { color: var(--as-text-tertiary); }         /* dim white — punctuation */
+
+/* 7.2 — EXPLAIN block -------------------------------------------------- */
+
+.as-block-explain {
+  display: flex;
+  flex-direction: column;
+  background: var(--as-code-bg);
+  color: var(--as-text-primary);
+  border: 1px solid var(--as-code-border);
+  border-radius: var(--as-radius-md);
+  overflow: hidden;
+  padding: var(--as-space-5);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-13);
+  line-height: var(--as-leading-mono);
+}
+
+.as-explain-node {
+  display: flex;
+  align-items: baseline;
+  gap: var(--as-space-4);
+  padding: var(--as-space-1) 0;
+}
+
+.as-explain-node-label {
+  color: var(--as-text-primary);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-13);
+}
+
+.as-explain-node-cost {
+  margin-left: auto;
+  color: var(--as-text-secondary);
+  opacity: 0.5;
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-12);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 7.3 — File row -------------------------------------------------------- */
+
+.as-file-row {
+  display: grid;
+  grid-template-columns: 20px 1fr 110px 90px 70px 80px;
+  align-items: center;
+  gap: var(--as-space-4);
+  padding: var(--as-space-3) var(--as-space-5);
+  border-bottom: 1px solid var(--as-line-faint);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-12);
+  color: var(--as-text-primary);
+  transition: background var(--as-dur-quick) var(--as-ease-default);
+  cursor: default;
+}
+
+.as-file-row:hover {
+  background: var(--as-surface-2);
+}
+
+.as-file-row-name {
+  color: var(--as-text-primary);
+  font-weight: var(--as-weight-medium);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.as-file-row-mono {
+  color: var(--as-text-secondary);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+/* 7.4 — Syslog ---------------------------------------------------------- */
+
+.as-syslog {
+  display: flex;
+  align-items: baseline;
+  gap: var(--as-space-4);
+  padding: var(--as-space-1) 0;
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-12);
+  line-height: var(--as-leading-mono);
+}
+
+.as-syslog-time {
+  color: var(--as-text-tertiary);
+  font-variant-numeric: tabular-nums;
+  flex: 0 0 auto;
+}
+
+.as-syslog-tag {
+  display: inline-block;
+  padding: 0 var(--as-space-2);
+  height: 18px;
+  line-height: 18px;
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-10);
+  letter-spacing: var(--as-tracking-mono-cap);
+  text-transform: uppercase;
+  border-radius: var(--as-radius-xs);
+  flex: 0 0 auto;
+}
+
+.as-syslog-tag--info {
+  background: color-mix(in srgb, var(--as-info)     14%, transparent);
+  color: var(--as-info);
+}
+
+.as-syslog-tag--warn {
+  background: color-mix(in srgb, var(--as-warn)     14%, transparent);
+  color: var(--as-warn);
+}
+
+.as-syslog-tag--ok {
+  background: color-mix(in srgb, var(--as-success)  14%, transparent);
+  color: var(--as-success);
+}
+
+.as-syslog-tag--err {
+  background: color-mix(in srgb, var(--as-critical) 14%, transparent);
+  color: var(--as-critical);
+}
+
+.as-syslog-msg {
+  color: var(--as-text-primary);
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 7.5 — Toast ----------------------------------------------------------- */
+
+.as-toast {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--as-space-4);
+  padding: var(--as-space-4) var(--as-space-5);
+  background: var(--as-surface-1);
+  color: var(--as-text-primary);
+  border: 1px solid var(--as-line);
+  border-left: 3px solid var(--as-line-strong);
+  border-radius: var(--as-radius-md);
+  box-shadow: var(--as-shadow-md);
+  min-width: 280px;
+  max-width: 420px;
+}
+
+.as-toast-icon {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  margin-top: 2px;
+  color: var(--as-text-secondary);
+  stroke: currentColor;
+  stroke-width: 1.6;
+  fill: none;
+}
+
+.as-toast-title {
+  font-family: var(--as-font-sans);
+  font-size: var(--as-text-14);
+  font-weight: var(--as-weight-medium);
+  color: var(--as-text-primary);
+  line-height: var(--as-leading-snug);
+}
+
+.as-toast-body {
+  margin-top: var(--as-space-1);
+  font-family: var(--as-font-sans);
+  font-size: var(--as-text-13);
+  color: var(--as-text-secondary);
+  line-height: var(--as-leading-body);
+}
+
+.as-toast--success {
+  border-left-color: var(--as-success);
+}
+
+.as-toast--success .as-toast-icon {
+  color: var(--as-success);
+}
+
+.as-toast--critical {
+  border-left-color: var(--as-critical);
+}
+
+.as-toast--critical .as-toast-icon {
+  color: var(--as-critical);
+}
+
+.as-toast--info {
+  border-left-color: var(--as-info);
+}
+
+.as-toast--info .as-toast-icon {
+  color: var(--as-info);
+}
+
+/* 7.6 — Divider --------------------------------------------------------- */
+
+.as-divider {
+  display: flex;
+  align-items: center;
+  gap: var(--as-space-4);
+  width: 100%;
+  color: var(--as-text-tertiary);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  letter-spacing: var(--as-tracking-eyebrow);
+  text-transform: uppercase;
+  font-weight: var(--as-weight-medium);
+  margin: var(--as-space-4) 0;
+}
+
+.as-divider::before,
+.as-divider::after {
+  content: "";
+  flex: 1 1 auto;
+  height: 1px;
+  background: var(--as-line);
+}
+
+
+/* =====================================================================
+   §8 · Avatar, brand mark, pulse
+   ===================================================================== */
+
+/* 8.1 — Avatar --------------------------------------------------------- */
+
+.as-avatar {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--as-radius-full);
+  background: var(--as-surface-3);
+  color: var(--as-text-secondary);
+  border: 1px solid var(--as-line);
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  font-weight: var(--as-weight-semibold);
+  letter-spacing: 0;
+  text-transform: uppercase;
+  line-height: 1;
+  user-select: none;
+  flex: 0 0 auto;
+}
+
+.as-avatar--lg {
+  width: 36px;
+  height: 36px;
+  font-size: var(--as-text-13);
+}
+
+.as-avatar--agent {
+  background: var(--as-accent-soft);
+  color: var(--as-accent);
+  border-color: var(--as-accent-line);
+}
+
+/* 8.2 — Brand mark (brass dot) --------------------------------------- */
+
+.as-mark {
+  display: inline-block;
+  position: relative;
+  width: 14px;
+  height: 14px;
+  border-radius: var(--as-radius-full);
+  background: var(--as-accent);
+  flex: 0 0 auto;
+  vertical-align: middle;
+}
+
+.as-mark--sm {
+  width: 10px;
+  height: 10px;
+}
+
+.as-mark--lg {
+  width: 22px;
+  height: 22px;
+}
+
+/* Ring — adds a brass-soft halo around the mark. */
+.as-mark--ring {
+  box-shadow: 0 0 0 4px var(--as-accent-soft);
+}
+
+/* Hollow — punches a hole using inset of --as-bg. */
+.as-mark--hollow {
+  background: transparent;
+  box-shadow: inset 0 0 0 3px var(--as-accent);
+}
+
+/* The "ring" modifier + "hollow" together: hollow dot inside a halo. */
+.as-mark--ring.as-mark--hollow {
+  background: transparent;
+  box-shadow:
+    inset 0 0 0 3px var(--as-accent),
+    0 0 0 4px var(--as-accent-soft);
+}
+
+/* 8.3 — Pulse --------------------------------------------------------- */
+
+.as-pulse {
+  display: inline-block;
+  position: relative;
+  width: 8px;
+  height: 8px;
+  border-radius: var(--as-radius-full);
+  background: var(--as-accent);
+  flex: 0 0 auto;
+  vertical-align: middle;
+  box-shadow: 0 0 0 0 var(--as-accent-line);
+  animation: as-pulse-ring 1.6s var(--as-ease-out) infinite;
+}
+
+
+/* =====================================================================
+   §9 · Icons
+   ---------------------------------------------------------------------
+   24×24 viewBox, stroke-only, currentColor. Sized by class.
+   ===================================================================== */
+
+.as-ico {
+  display: inline-block;
+  width: 16px;
+  height: 16px;
+  stroke: currentColor;
+  stroke-width: 1.6;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  fill: none;
+  flex: 0 0 auto;
+  vertical-align: middle;
+}
+
+.as-ico--sm {
+  width: 14px;
+  height: 14px;
+}
+
+.as-ico--lg {
+  width: 20px;
+  height: 20px;
+}
+
+
+/* =====================================================================
+   §10 · Compose patterns
+   ---------------------------------------------------------------------
+   High-level wrappers that the screens compose against.
+   ===================================================================== */
+
+/* 10.1 — Thread (Command thread) -------------------------------------- */
+
+.as-thread {
+  display: flex;
+  flex-direction: column;
+  gap: var(--as-space-6);
+  width: 100%;
+  min-width: 0;
+}
+
+/* 10.2 — Field already defined in §2 --------------------------------- */
+/* 10.3 — Card already defined in §4 ---------------------------------- */
+/* 10.4 — KPI strip already defined in §6 ----------------------------- */
+
+/* 10.5 — Button group already defined in §1 -------------------------- */
+
+/* 10.6 — Status strip (chips separated by hairline pipes) ------------ */
+
+.as-status-strip {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--as-space-3);
+}
+
+.as-status-strip .as-chip + .as-chip {
+  position: relative;
+  padding-left: var(--as-space-5);
+}
+
+.as-status-strip .as-chip + .as-chip::before {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: var(--as-space-2);
+  width: 1px;
+  height: 12px;
+  margin-top: -6px;
+  background: var(--as-line);
+}
+
+/* 10.7 — Two-column detail screen ------------------------------------ */
+
+.as-detail-grid {
+  display: grid;
+  grid-template-columns: 1.5fr 1fr;
+  gap: var(--as-space-6);
+  align-items: start;
+}
+
+@media (max-width: 960px) {
+  .as-detail-grid {
+    grid-template-columns: 1fr;
+  }
+}
