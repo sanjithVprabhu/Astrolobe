@@ -137,9 +137,9 @@
    ===================================================================== */
 
 :root {
-  --as-modal-relational-rgb: 116, 137, 168;  /* slate blue  — REL / FST join ops */
+  --as-modal-relational-rgb: 140, 160, 190;  /* slate blue  — REL / FST join ops */
   --as-modal-vector-rgb:     232, 155,  74;  /* brass       — VEC / HNSW ops  (same as accent) */
-  --as-modal-text-rgb:       151, 119, 224;  /* violet      — TXT / FST ops   */
+  --as-modal-text-rgb:       170, 140, 230;  /* violet      — TXT / FST ops   */
   --as-modal-graph-rgb:       86, 168, 138;  /* jade        — GPH / CSR ops   */
 
   --as-modal-relational: rgb(var(--as-modal-relational-rgb));
@@ -277,7 +277,7 @@
 
   --as-text-primary:     #F1EEE5;  /* body text (slight warmth) */
   --as-text-secondary:   #A8ABB2;  /* subdued text */
-  --as-text-tertiary:    #6E7178;  /* meta, captions, eyebrow */
+  --as-text-tertiary:    #858994;  /* meta, captions, eyebrow */
 
   --as-line:             #24272D;  /* hairline */
   --as-line-strong:      #353941;  /* strong hairline (inputs, buttons) */
