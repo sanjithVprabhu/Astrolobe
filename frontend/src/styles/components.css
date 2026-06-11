@@ -63,6 +63,15 @@
   }
 }
 
+@keyframes as-shimmer {
+  0% {
+    background-position: -200% 0;
+  }
+  100% {
+    background-position: 200% 0;
+  }
+}
+
 
 /* =====================================================================
    §1 · Buttons
@@ -1557,247 +1566,63 @@
 
 
 /* =====================================================================
-   §11 · Shells (console scaffolds)
+   §12 · Error / loading primitives
    ---------------------------------------------------------------------
-   The 248px sidebar + 56px topbar + content layout that wraps every
-   Stage 4 screen. Used by `OrgShell` (org-scope chrome) and
-   `ClusterShell` (cluster-scope chrome with a richer sidebar). The
-   chrome is identical — only the sidebar content differs.
+   Two minimal additions the error & loading components (in
+   src/components/ui/) need but that don't belong to any one card
+   variant:
 
-   Layout: CSS Grid with three named regions (sidebar / topbar / main).
-   The topbar spans the full width above the sidebar/main row.
+     .as-rail--critical   3px critical-tinted left rail (sibling of
+                         the .as-card--hitl brass rail — same idea,
+                         red family). Compose with .as-card--ghost
+                         to render a transparent error container
+                         with a critical left edge.
 
-   Rules:
-     • No inline hex. Everything is `var(--as-*)`.
-     • Sidebar sits on `--as-surface-1` with a hairline right border
-       to read as a separate column against the canvas.
-     • Active nav item gets a brass left rail (`--as-accent`) and a
-       subtle brass-soft background.
-     • The live dot reuses the existing `.as-pulse` primitive from §8.3.
+     .as-skel            Loading skeleton base — surface-2 with a
+                         shimmer overlay. Use the as-shimmer
+                         keyframe (defined in §0) for the sweep.
+
+   Both rely entirely on --as-* tokens. No inline hex.
    ===================================================================== */
 
-/* 11.1 — Shell root --------------------------------------------------- */
+/* 12.1 — Critical left rail --------------------------------------------- */
 
-.as-shell {
-  display: grid;
-  grid-template-columns: 248px 1fr;
-  grid-template-rows: 56px 1fr;
-  grid-template-areas:
-    "sidebar topbar"
-    "sidebar main";
-  height: 100vh;
-  min-height: 0;
-  width: 100%;
-  background: var(--as-bg);
-  color: var(--as-text-primary);
-  font-family: var(--as-font-sans);
-  font-size: var(--as-text-15);
-  line-height: var(--as-leading-body);
-}
-
-.as-shell-sidebar {
-  grid-area: sidebar;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  background: var(--as-surface-1);
-  border-right: 1px solid var(--as-line);
-  overflow: hidden;
-}
-
-.as-shell-main {
-  grid-area: main;
-  display: flex;
-  flex-direction: column;
-  min-height: 0;
-  min-width: 0;
-  overflow: hidden;
-  background: var(--as-bg);
-}
-
-
-/* 11.2 — Sidebar nav -------------------------------------------------- */
-
-.as-nav {
-  display: flex;
-  flex-direction: column;
-  flex: 1 1 auto;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--as-space-5) var(--as-space-4) var(--as-space-7);
-  gap: var(--as-space-7);
-}
-
-.as-nav-group {
-  display: flex;
-  flex-direction: column;
-  gap: var(--as-space-1);
-}
-
-.as-nav-group-label {
-  display: block;
-  padding: 0 var(--as-space-3) var(--as-space-2);
-}
-
-.as-nav-item {
+.as-rail--critical {
   position: relative;
-  display: flex;
-  align-items: center;
-  gap: var(--as-space-3);
-  height: 30px;
-  padding: 0 var(--as-space-3);
-  border-radius: var(--as-radius-sm);
-  color: var(--as-text-secondary);
-  font-family: var(--as-font-sans);
-  font-size: var(--as-text-13);
-  line-height: 1;
-  text-decoration: none;
-  transition:
-    color var(--as-dur-quick) var(--as-ease-default),
-    background var(--as-dur-quick) var(--as-ease-default);
 }
 
-.as-nav-item:hover {
-  color: var(--as-text-primary);
-  background: var(--as-line-faint);
-}
-
-.as-nav-item:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--as-focus-ring);
-}
-
-.as-nav-item[aria-current="page"] {
-  color: var(--as-text-primary);
-  background: var(--as-accent-soft);
-  font-weight: var(--as-weight-medium);
-}
-
-.as-nav-item[aria-current="page"]::before {
+.as-rail--critical::before {
   content: "";
   position: absolute;
+  top: 0;
   left: 0;
-  top: 4px;
-  bottom: 4px;
-  width: 2px;
-  border-radius: var(--as-radius-full);
-  background: var(--as-accent);
+  bottom: 0;
+  width: 3px;
+  background: var(--as-critical);
+  border-radius: var(--as-radius-lg) 0 0 var(--as-radius-lg);
+  pointer-events: none;
 }
 
+/* 12.2 — Skeleton base ------------------------------------------------- */
 
-/* 11.3 — Topbar ------------------------------------------------------- */
-
-.as-topbar {
-  grid-area: topbar;
-  display: flex;
-  align-items: center;
-  gap: var(--as-space-4);
-  min-width: 0;
-  height: 56px;
-  padding: 0 var(--as-space-7);
-  background: var(--as-surface-1);
-  border-bottom: 1px solid var(--as-line);
-}
-
-.as-topbar-crumbs {
-  display: flex;
-  align-items: center;
-  gap: var(--as-space-3);
-  min-width: 0;
-  flex: 1 1 auto;
-  font-family: var(--as-font-sans);
-  font-size: var(--as-text-13);
-  line-height: 1;
-  color: var(--as-text-secondary);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.as-topbar-crumb {
-  flex: 0 0 auto;
-  color: var(--as-text-secondary);
-}
-
-.as-topbar-crumb[aria-current="page"] {
-  color: var(--as-text-primary);
-  font-weight: var(--as-weight-medium);
-}
-
-.as-topbar-crumb-sep {
-  flex: 0 0 auto;
-  color: var(--as-text-tertiary);
-  opacity: 0.6;
-}
-
-.as-topbar-snapshot {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--as-space-2);
-  flex: 0 0 auto;
-  font-family: var(--as-font-mono);
-  font-size: var(--as-text-11);
-  line-height: 1;
-  color: var(--as-text-tertiary);
-  padding: var(--as-space-1) var(--as-space-3);
+.as-skel {
+  position: relative;
+  display: block;
   background: var(--as-surface-2);
-  border: 1px solid var(--as-line);
-  border-radius: var(--as-radius-sm);
+  overflow: hidden;
 }
 
-.as-topbar-snapshot-label {
-  text-transform: uppercase;
-  letter-spacing: var(--as-tracking-eyebrow);
-}
-
-.as-topbar-snapshot-value {
-  color: var(--as-text-secondary);
-}
-
-.as-topbar-live {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--as-space-2);
-  flex: 0 0 auto;
-  font-family: var(--as-font-mono);
-  font-size: var(--as-text-11);
-  line-height: 1;
-  color: var(--as-text-tertiary);
-  text-transform: uppercase;
-  letter-spacing: var(--as-tracking-eyebrow);
-}
-
-.as-topbar-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--as-space-2);
-  flex: 0 0 auto;
-}
-
-.as-topbar-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  background: transparent;
-  border: 1px solid transparent;
-  border-radius: var(--as-radius-sm);
-  color: var(--as-text-secondary);
-  cursor: pointer;
-  transition:
-    color var(--as-dur-quick) var(--as-ease-default),
-    background var(--as-dur-quick) var(--as-ease-default),
-    border-color var(--as-dur-quick) var(--as-ease-default);
-}
-
-.as-topbar-icon:hover {
-  color: var(--as-text-primary);
-  background: var(--as-line-faint);
-  border-color: var(--as-line);
-}
-
-.as-topbar-icon:focus-visible {
-  outline: none;
-  box-shadow: 0 0 0 2px var(--as-focus-ring);
+.as-skel::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    90deg,
+    transparent 0%,
+    color-mix(in srgb, var(--as-surface-3) 70%, transparent) 50%,
+    transparent 100%
+  );
+  background-size: 200% 100%;
+  animation: as-shimmer 1.6s var(--as-ease-default) infinite;
+  pointer-events: none;
 }
