@@ -43,7 +43,7 @@ test.describe("Accessibility (axe-core)", () => {
     await page.goto("/login");
     await page.getByLabel("Email").fill(ADMIN_EMAIL);
     await page.getByLabel("Password").fill(ADMIN_PASSWORD);
-    await page.getByRole("button", { name: /continue/i }).click();
+    await page.getByRole("button", { name: /^Continue\s*$/ }).click();
     await expect(page).toHaveURL(/\/dashboard/);
     await checkA11y(page, "/dashboard");
   });
@@ -52,7 +52,7 @@ test.describe("Accessibility (axe-core)", () => {
     await page.goto("/login");
     await page.getByLabel("Email").fill(ADMIN_EMAIL);
     await page.getByLabel("Password").fill(ADMIN_PASSWORD);
-    await page.getByRole("button", { name: /continue/i }).click();
+    await page.getByRole("button", { name: /^Continue\s*$/ }).click();
     await expect(page).toHaveURL(/\/dashboard/);
     await page.goto("/clusters/acme-prod/overview");
     await checkA11y(page, "/clusters/acme-prod/overview");

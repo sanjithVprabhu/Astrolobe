@@ -17,7 +17,7 @@ async function signIn(page: import("@playwright/test").Page) {
   await page.goto("/login");
   await page.getByLabel("Email").fill(ADMIN_EMAIL);
   await page.getByLabel("Password").fill(ADMIN_PASSWORD);
-  await page.getByRole("button", { name: /continue/i }).click();
+  await page.getByRole("button", { name: /^Continue\s*$/ }).click();
   await expect(page).toHaveURL(/\/dashboard/);
 }
 
