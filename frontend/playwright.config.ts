@@ -16,10 +16,15 @@ import { defineConfig, devices } from "@playwright/test";
  */
 export default defineConfig({
   testDir: "./e2e",
-  fullyParallel: true,
+  fullyParallel: false,
   forbidOnly: !!process.env.CI,
-  retries: process.env.CI ? 2 : 0,
-  workers: process.env.CI ? 1 : undefined,
+  retries: process.env.CI ? 2 : 1,
+  // Run tests serially to avoid session-cookie interference between
+  // parallel workers (the auth flow uses NextAuth JWTs that share state
+  // through the Next.js dev server's in-memory session store). For a
+  // 21-test suite, serial execution is fast enough (~30s total) and
+  // eliminates the 10/21 flake we saw with fullyParallel=true.
+  workers: 1,
   reporter: [
     ["list"],
     ["json", { outputFile: ".sisyphus/evidence/playwright-report.json" }],
