@@ -1,0 +1,411 @@
+/* =====================================================================
+   Astrolobe · Design System Tokens
+   ---------------------------------------------------------------------
+   Source of truth:
+     /Frontend/frontendDocs/AstrolobeDocs/design-system.md  (325 lines)
+
+   Rules of the road (from the spec, §9):
+     1. Never inline a hex. If a value isn't a token yet, propose adding
+        the token first.
+     2. Never invent a token name. Use what's here, or extend it
+        deliberately.
+     3. Prefer flex/grid + gap over per-element margins.
+     4. Code blocks are always dark. --as-code-bg stays dark in light
+        theme — machine speech is dark in both themes.
+     5. The italic clause is rare. One per display headline. Never two
+        in the same line.
+     6. Brass is rare. One brass affordance per visual group: primary
+        button, focus ring, the brass dot. If everything is brass,
+        nothing is.
+     7. Four hues for modalities, four only. No new modality colors
+        without an architectural reason.
+
+   File organisation (this file):
+     §1  Brand · Astrolabe brass (theme-independent)
+     §2  Type  · families, scale, weights, leading, tracking
+     §3  Modality hues (theme-independent, four only)
+     §4  Status (theme-independent)
+     §5  Spacing · 4px base scale
+     §6  Layout constants
+     §7  Radius
+     §8  Shadow
+     §9  Motion
+     §10 Theme · dark (default — <html data-theme="dark">)
+     §11 Theme · light overrides (<html data-theme="light">)
+     §12 Baseline · html, body
+     §13 Selection
+     §14 Scrollbar
+     §15 Voice & posture classes (.as-eyebrow, .as-italic)
+   ===================================================================== */
+
+
+/* =====================================================================
+   §1 · Brand · Astrolabe brass (theme-independent)
+   ---------------------------------------------------------------------
+   The accent is brass, identical in both themes (it's the brand). It
+   only appears on deliberate affordances: the primary button, the brass
+   dot in a selected/active state, the focus ring, the active-tab
+   underline, the `live` chip. The alpha-bearing variants differ per
+   theme and are defined in §10 (dark) and §11 (light).
+   ===================================================================== */
+
+:root {
+  --as-accent:        #E89B4A;   /* primary button, focus ring, brass dot */
+  --as-accent-pressed: #D88634;  /* primary button :active / :hover */
+  --as-text-on-accent: #14110B;  /* text/icons drawn ON a brass surface */
+}
+
+
+/* =====================================================================
+   §2 · Type
+   ---------------------------------------------------------------------
+   Two register marks repeated everywhere:
+     - .as-eyebrow       → Geist Mono, 11px, uppercase, 0.16em tracking
+     - .as-italic clause → Instrument Serif, italic, weight 400
+   Everything else is Geist (UI + display) or Geist Mono (system
+   speech: record IDs, LSNs, metric units, file paths).
+   ===================================================================== */
+
+/* 2.1 · Families ---------------------------------------------------- */
+
+:root {
+  --as-font-sans:      var(--font-geist-sans), "Geist", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --as-font-mono:      var(--font-geist-mono), "Geist Mono", ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --as-font-display:   var(--font-geist-sans), "Geist", ui-sans-serif, system-ui, sans-serif;
+  --as-font-editorial: var(--font-instrument-serif), "Instrument Serif", "Iowan Old Style", "Apple Garamond", Baskerville, "Times New Roman", serif;
+}
+
+/* 2.2 · Scale ------------------------------------------------------- */
+
+:root {
+  --as-text-10: 10px;     /* super-rare micro-meta */
+  --as-text-11: 11px;     /* eyebrows, mono caps, kbd */
+  --as-text-12: 12px;     /* table cells (mono), badges */
+  --as-text-13: 13px;     /* dense table cells, button */
+  --as-text-14: 14px;     /* secondary body */
+  --as-text-15: 14.5px;   /* primary body (root) */
+  --as-text-16: 16px;     /* lead body */
+  --as-text-18: 18px;     /* subheadings */
+  --as-text-22: 22px;     /* h3 */
+  --as-text-28: 28px;     /* h2 (page titles) */
+  --as-text-36: 36px;     /* h1 (display sm) */
+  --as-text-48: 48px;     /* display md */
+  --as-text-64: 64px;     /* display lg */
+  --as-text-88: 88px;     /* hero (marketing) */
+}
+
+/* 2.3 · Weights ----------------------------------------------------- */
+
+:root {
+  --as-weight-light:    300;
+  --as-weight-regular:  400;
+  --as-weight-medium:   500;
+  --as-weight-semibold: 600;
+  --as-weight-bold:     700;
+  /* No 800/900 — Astrolabe never shouts. */
+}
+
+/* 2.4 · Leading ----------------------------------------------------- */
+
+:root {
+  --as-leading-tight:  1.05;  /* display */
+  --as-leading-snug:   1.18;  /* h1–h3 */
+  --as-leading-body:   1.5;   /* body */
+  --as-leading-mono:   1.45;  /* mono */
+  --as-leading-loose:  1.65;  /* long-form docs */
+}
+
+/* 2.5 · Tracking ---------------------------------------------------- */
+
+:root {
+  --as-tracking-tight:     -0.025em;  /* display */
+  --as-tracking-snug:      -0.012em;  /* h1–h3 */
+  --as-tracking-normal:     0em;
+  --as-tracking-mono-cap:   0.08em;
+  --as-tracking-eyebrow:    0.16em;
+}
+
+
+/* =====================================================================
+   §3 · Modality hues (theme-independent, four only)
+   ---------------------------------------------------------------------
+   One per LL access pattern. Same four hues, always — chip color,
+   plan-operator border, column-type icon, sidebar grouping.
+   Consumers wrap the resolved token in rgba() for opacity (e.g.
+   plan-operator soft fills at 0.07):
+       background: rgba(var(--as-modal-relational-rgb), 0.07);
+   ===================================================================== */
+
+:root {
+  --as-modal-relational-rgb: 116, 137, 168;  /* slate blue  — REL / FST join ops */
+  --as-modal-vector-rgb:     232, 155,  74;  /* brass       — VEC / HNSW ops  (same as accent) */
+  --as-modal-text-rgb:       151, 119, 224;  /* violet      — TXT / FST ops   */
+  --as-modal-graph-rgb:       86, 168, 138;  /* jade        — GPH / CSR ops   */
+
+  --as-modal-relational: rgb(var(--as-modal-relational-rgb));
+  --as-modal-vector:     rgb(var(--as-modal-vector-rgb));
+  --as-modal-text:       rgb(var(--as-modal-text-rgb));
+  --as-modal-graph:      rgb(var(--as-modal-graph-rgb));
+}
+
+
+/* =====================================================================
+   §4 · Status (theme-independent)
+   ===================================================================== */
+
+:root {
+  --as-success:  #5BA877;  /* done, ok, healthy */
+  --as-warn:     #D4A02A;  /* upgrading, queued, threshold */
+  --as-critical: #DC5A4F;  /* failed, error, destructive */
+  --as-info:     #4F7CFF;  /* generic info (rare) */
+}
+
+
+/* =====================================================================
+   §5 · Spacing · 4px base scale
+   ---------------------------------------------------------------------
+   Tokens are designed for `gap:`, `padding:`, `margin:`. Prefer
+   flex/grid + gap over per-element margins.
+   ===================================================================== */
+
+:root {
+  --as-space-0:  0px;
+  --as-space-1:  2px;
+  --as-space-2:  4px;
+  --as-space-3:  6px;
+  --as-space-4:  8px;
+  --as-space-5:  12px;
+  --as-space-6:  16px;
+  --as-space-7:  20px;
+  --as-space-8:  24px;
+  --as-space-10: 32px;
+  --as-space-12: 40px;
+  --as-space-14: 48px;
+  --as-space-16: 64px;
+  --as-space-20: 80px;
+  --as-space-24: 96px;
+  --as-space-32: 128px;
+}
+
+
+/* =====================================================================
+   §6 · Layout constants
+   ---------------------------------------------------------------------
+   All console screens are 1280×800 frames (SA.FRAME_W / SA.FRAME_H).
+   ===================================================================== */
+
+:root {
+  --as-shell-max:    1280px;  /* marketing + docs canvas */
+  --as-prose-max:    680px;   /* long-form prose width */
+  --as-doc-max:      880px;   /* docs body width */
+  --as-sidebar-w:    248px;   /* console sidebar width */
+  --as-topbar-h:     56px;    /* console topbar height */
+  --as-composer-h:   140px;   /* min height for command composer */
+}
+
+
+/* =====================================================================
+   §7 · Radius — mixed vocabulary, deliberate
+   ---------------------------------------------------------------------
+   Sharp for data, soft for primary UI, pill for chips.
+   ===================================================================== */
+
+:root {
+  --as-radius-none:  0px;
+  --as-radius-xs:    2px;     /* status chips, posting-list slots */
+  --as-radius-sm:    4px;     /* tables, inputs, code blocks */
+  --as-radius-md:    8px;     /* secondary buttons, cards */
+  --as-radius-lg:    12px;    /* primary cards, message bubbles */
+  --as-radius-xl:    16px;    /* hero cards, modal panels */
+  --as-radius-full:  999px;   /* chips, avatars, switches, brass dot */
+}
+
+
+/* =====================================================================
+   §8 · Shadow — pulled toward warm carbon, never neutral black
+   ---------------------------------------------------------------------
+   Used sparingly — Astrolabe trusts hairlines. --as-shadow-glow is the
+   brand's distinctive treatment for THE HOT CARD (HITL approval card,
+   selected plan operator, new-cluster review pane).
+   ===================================================================== */
+
+:root {
+  --as-shadow-xs:   0 1px 0 rgba(0, 0, 0, 0.20);
+  --as-shadow-sm:   0 2px 6px rgba(0, 0, 0, 0.32);
+  --as-shadow-md:   0 8px 24px rgba(0, 0, 0, 0.40);
+  --as-shadow-lg:   0 24px 64px rgba(0, 0, 0, 0.55);
+  --as-shadow-glow: 0 0 0 1px rgba(232, 155, 74, 0.18),
+                    0 6px 28px rgba(232, 155, 74, 0.18);
+}
+
+
+/* =====================================================================
+   §9 · Motion
+   ---------------------------------------------------------------------
+   Hover/focus = quick. Tab change = base. EXPLAIN reveal = deliberate.
+   ===================================================================== */
+
+:root {
+  --as-dur-instant:      80ms;   /* press */
+  --as-dur-quick:       140ms;   /* hover, focus */
+  --as-dur-base:        220ms;   /* default transition */
+  --as-dur-slow:        360ms;   /* layout reveal */
+  --as-dur-deliberate:  600ms;   /* explanatory transitions */
+
+  --as-ease-default:  cubic-bezier(0.2, 0.7, 0.2, 1);   /* default */
+  --as-ease-in-out:   cubic-bezier(0.4, 0, 0.2, 1);
+  --as-ease-out:      cubic-bezier(0.16, 1, 0.3, 1);   /* enter */
+  --as-ease-in:       cubic-bezier(0.7, 0, 0.84, 0);   /* exit */
+}
+
+
+/* =====================================================================
+   §10 · Theme · dark (default — <html data-theme="dark">)
+   ---------------------------------------------------------------------
+   Carbon, never neutral black. Five surface steps so density UI has
+   room to breathe. Theme is selected with data-theme="dark" (default)
+   or data-theme="light" on <html>.
+   ===================================================================== */
+
+:root,
+[data-theme="dark"] {
+  --as-bg:               #0E0F12;  /* page background (ink) */
+  --as-surface-1:        #15171B;  /* cards, threads */
+  --as-surface-2:        #1C1F24;  /* nested cards, code blocks */
+  --as-surface-3:        #252830;  /* hovered/selected rows */
+  --as-surface-inverse:  #F6F4EE;  /* inverse-treatment surfaces */
+
+  --as-text-primary:     #F1EEE5;  /* body text (slight warmth) */
+  --as-text-secondary:   #A8ABB2;  /* subdued text */
+  --as-text-tertiary:    #6E7178;  /* meta, captions, eyebrow */
+
+  --as-line:             #24272D;  /* hairline */
+  --as-line-strong:      #353941;  /* strong hairline (inputs, buttons) */
+  --as-line-faint:       #1A1D22;  /* inside-card divider */
+
+  --as-code-bg:          #11141A;  /* code surface ("machine speech") */
+  --as-code-border:      #24272D;  /* code border */
+
+  --as-accent-soft:      rgba(232, 155, 74, 0.14);  /* soft fills, hot-operator card */
+  --as-accent-line:      rgba(232, 155, 74, 0.42);  /* hairlines around accent surfaces */
+  --as-focus-ring:       rgba(232, 155, 74, 0.50);  /* box-shadow: 0 0 0 3px … */
+
+  --as-scrollbar:        #2A2D34;
+  --as-scrollbar-hover:  #3A3D44;
+}
+
+
+/* =====================================================================
+   §11 · Theme · light overrides (<html data-theme="light">)
+   ---------------------------------------------------------------------
+   Warm off-white (paper), not pure white. Per rule #4, --as-code-bg
+   and --as-code-border stay dark — machine speech is always dark.
+   ===================================================================== */
+
+[data-theme="light"] {
+  --as-bg:               #F6F4EE;  /* page (paper) */
+  --as-surface-1:        #FFFFFF;  /* primary card */
+  --as-surface-2:        #FAF8F1;  /* nested card */
+  --as-surface-3:        #EFEBE0;  /* hover / selected */
+  /* --as-surface-inverse intentionally unchanged: inverse treatment is
+     always paper-colored, regardless of theme. */
+
+  --as-text-primary:     #14161A;  /* body text */
+  --as-text-secondary:   #4A4E54;  /* subdued */
+  --as-text-tertiary:    #82868D;  /* meta */
+
+  --as-line:             #E0DCCF;  /* hairline */
+  --as-line-strong:      #C9C4B4;  /* strong hairline */
+  --as-line-faint:       #ECE7DA;  /* inside-card divider */
+
+  /* --as-code-bg / --as-code-border: stay dark — see rule #4. */
+
+  --as-accent-soft:      rgba(232, 155, 74, 0.16);  /* soft fills, hot-operator card */
+  --as-accent-line:      rgba(232, 155, 74, 0.55);  /* hairlines around accent surfaces */
+  --as-focus-ring:       rgba(232, 155, 74, 0.45);  /* box-shadow: 0 0 0 3px … */
+
+  --as-scrollbar:        #D8D3C2;
+  --as-scrollbar-hover:  #C0BBAA;
+}
+
+
+/* =====================================================================
+   §12 · Baseline · html, body
+   ---------------------------------------------------------------------
+   Body opens Geist's stylistic sets ss01, ss02 and character variant
+   cv11 for a tighter, more editorial cut. Do not override.
+   ===================================================================== */
+
+html,
+body {
+  background: var(--as-bg);
+  color: var(--as-text-primary);
+  font-family: var(--as-font-sans);
+  font-size: var(--as-text-15);    /* 14.5px — primary body (root) */
+  line-height: var(--as-leading-body);
+  font-feature-settings: "ss01", "ss02", "cv11";
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+
+/* =====================================================================
+   §13 · Selection
+   ===================================================================== */
+
+::selection {
+  background: var(--as-accent-soft);
+  color: var(--as-text-primary);
+}
+
+
+/* =====================================================================
+   §14 · Scrollbar
+   ---------------------------------------------------------------------
+   Border picks up --as-bg so the thumb appears to "float" against the
+   current theme background.
+   ===================================================================== */
+
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--as-scrollbar);
+  border-radius: var(--as-radius-full);
+  border: 2px solid var(--as-bg);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--as-scrollbar-hover);
+}
+
+
+/* =====================================================================
+   §15 · Voice & posture classes
+   ---------------------------------------------------------------------
+   Two register marks repeated everywhere.
+   ===================================================================== */
+
+/* The eyebrow — Geist Mono, 11px, uppercase, tracked at 0.16em.
+   Used as a section label above every page header and most cards. */
+.as-eyebrow {
+  font-family: var(--as-font-mono);
+  font-size: var(--as-text-11);
+  letter-spacing: var(--as-tracking-eyebrow);   /* 0.16em */
+  text-transform: uppercase;
+  color: var(--as-text-tertiary);
+  font-weight: var(--as-weight-medium);
+}
+
+/* The editorial italic clause — Instrument Serif, italic, weight 400.
+   Used as the second half of a display headline, e.g.
+     <h1>Welcome back. <em class="as-italic">your snapshot is waiting.</em></h1>
+   One per display headline. Never two in the same line. */
+.as-italic {
+  font-family: var(--as-font-editorial);
+  font-style: italic;
+  font-weight: var(--as-weight-regular);
+}
