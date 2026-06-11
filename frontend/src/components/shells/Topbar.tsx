@@ -98,6 +98,7 @@ export function Topbar({
               type="button"
               className="as-shell-iconbtn"
               aria-label="Notifications"
+              data-notifications-trigger
             >
               <BellIcon />
             </button>

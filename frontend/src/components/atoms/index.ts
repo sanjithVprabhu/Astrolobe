@@ -32,5 +32,8 @@ export type { FilterRowProps, FilterItem } from "./FilterRow";
 export { default as Mark } from "./Mark";
 export type { MarkProps } from "./Mark";
 
+export { default as GridBg } from "./GridBg";
+export type { GridBgProps } from "./GridBg";
+
 export { default as Ico } from "./Ico";
 export type { IcoProps, IconName } from "./Ico";

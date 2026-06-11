@@ -2,10 +2,17 @@
  * AuthShell — the pre-auth console layout.
  *
  * Wraps all four pre-auth screens (Sign in, Sign up, Invitation, Onboarding)
- * with a centered column, the brand mark + wordmark at the top, the page body
- * in a 380px max-width column, and a footer with build version + links.
+ * with a centered column, the brand mark + wordmark at the top, the page
+ * body in a 380px max-width column, and a footer with build version +
+ * changelog/Docs/Status/Privacy links.
  *
- * Server Component — no `"use client"` needed. Pure layout.
+ * Server Component — no `"use client"` directive. Pure layout. The shell
+ * is just a wrapper; auth logic, form state, and event handling belong
+ * in the children passed in by the parent screen.
+ *
+ * The "changelog →" token and the Docs/Status/Privacy links are real
+ * `<a href="#">` anchors so they're keyboard-focusable and clickable,
+ * but `href="#"` is a visual no-op (no navigation, no onClick needed).
  *
  * Spec: `Frontend/frontendDocs/AstrolobeDocs/components.md` §10
  * Usage: `Frontend/frontendDocs/AstrolobeDocs/screens/01-sign-in.md`
@@ -13,43 +20,69 @@
 
 import type { ReactNode } from "react";
 import { Mark } from "@/components/atoms/Mark";
+import GridBg from "@/components/atoms/GridBg";
 
 export interface AuthShellProps {
   /** The page body (form, headings, etc.) — centered in a 380px column. */
   children: ReactNode;
-  /** Footer line — defaults to the Astrolabe console build tag. */
+  /**
+   * Footer line. Defaults to the Astrolobe console build tag.
+   * If the string contains the literal `changelog`, the trailing
+   * `changelog →` substring is rendered as a visual `<a>` (clickable
+   * anchor with `href="#"` — purely decorative, no navigation).
+   */
   footer?: string;
   /** Show the brand mark + wordmark above the body. Default: true. */
   showBrand?: boolean;
-  /** Optional accent line — used by the invitation screen. */
-  eyebrow?: string;
+  /**
+   * Override the centered column's max-width (in px). Default 380, which
+   * fits the single-column auth screens (login, invite). Pass a larger
+   * value (e.g. 880) for two-column screens (signup) or the 6-step
+   * onboarding wizard. The shell padding + footer are unaffected.
+   */
+  maxWidth?: number;
 }
 
 const DEFAULT_FOOTER = "Astrolobe · console build 1.0.0+a4f81 · changelog →";
 
 /**
- * A subtle radial-masked grid background used by all auth screens.
- * Pure CSS — no JS, no SVG, no extra dependencies.
+ * Shared style for the small visual anchor (changelog + footer links).
+ * Uses `--as-*` tokens only.
  */
-function GridBg() {
+const visualLinkStyle = {
+  fontSize: 10,
+  color: "var(--as-text-tertiary)",
+  textDecoration: "none",
+} as const;
+
+/**
+ * Render the footer string. If it contains a `changelog` token,
+ * the trailing `changelog →` is split out and rendered as a
+ * visual anchor. Otherwise the whole string is plain.
+ */
+function FooterLine({ text }: { text: string }) {
+  const marker = "changelog";
+  const idx = text.toLowerCase().indexOf(marker);
+  if (idx < 0) {
+    return (
+      <span className="as-eyebrow" style={{ fontSize: 10 }}>
+        {text}
+      </span>
+    );
+  }
+  const before = text.slice(0, idx);
+  const tail = text.slice(idx);
   return (
-    <div
-      aria-hidden
-      style={{
-        position: "fixed",
-        inset: 0,
-        zIndex: 0,
-        pointerEvents: "none",
-        backgroundImage:
-          "linear-gradient(var(--as-line-faint) 1px, transparent 1px), linear-gradient(90deg, var(--as-line-faint) 1px, transparent 1px)",
-        backgroundSize: "32px 32px",
-        maskImage:
-          "radial-gradient(circle at 50% 35%, black 0%, transparent 75%)",
-        WebkitMaskImage:
-          "radial-gradient(circle at 50% 35%, black 0%, transparent 75%)",
-        opacity: 0.6,
-      }}
-    />
+    <span className="as-eyebrow" style={{ fontSize: 10 }}>
+      {before}
+      <a
+        href="#"
+        className="as-eyebrow"
+        style={{ ...visualLinkStyle, color: "var(--as-text-secondary)" }}
+      >
+        {tail}
+      </a>
+    </span>
   );
 }
 
@@ -57,7 +90,7 @@ export default function AuthShell({
   children,
   footer = DEFAULT_FOOTER,
   showBrand = true,
-  eyebrow,
+  maxWidth = 380,
 }: AuthShellProps) {
   return (
     <div
@@ -89,21 +122,12 @@ export default function AuthShell({
         <div
           style={{
             width: "100%",
-            maxWidth: 380,
+            maxWidth,
             display: "flex",
             flexDirection: "column",
             gap: 22,
           }}
         >
-          {eyebrow && (
-            <div
-              className="as-eyebrow"
-              style={{ textAlign: "center", marginBottom: -8 }}
-            >
-              {eyebrow}
-            </div>
-          )}
-
           {showBrand && (
             <div
               style={{
@@ -146,44 +170,18 @@ export default function AuthShell({
           fontSize: "var(--as-text-12)",
         }}
       >
-        <span className="as-eyebrow" style={{ fontSize: 10 }}>
-          {footer}
-        </span>
+        <FooterLine text={footer} />
         <nav
           aria-label="Auth footer"
           style={{ display: "flex", gap: "var(--as-space-6)" }}
         >
-          <a
-            href="https://docs.astrolabe.io"
-            className="as-eyebrow"
-            style={{
-              fontSize: 10,
-              color: "var(--as-text-tertiary)",
-              textDecoration: "none",
-            }}
-          >
+          <a href="#" className="as-eyebrow" style={visualLinkStyle}>
             Docs
           </a>
-          <a
-            href="https://status.astrolabe.io"
-            className="as-eyebrow"
-            style={{
-              fontSize: 10,
-              color: "var(--as-text-tertiary)",
-              textDecoration: "none",
-            }}
-          >
+          <a href="#" className="as-eyebrow" style={visualLinkStyle}>
             Status
           </a>
-          <a
-            href="/privacy"
-            className="as-eyebrow"
-            style={{
-              fontSize: 10,
-              color: "var(--as-text-tertiary)",
-              textDecoration: "none",
-            }}
-          >
+          <a href="#" className="as-eyebrow" style={visualLinkStyle}>
             Privacy
           </a>
         </nav>

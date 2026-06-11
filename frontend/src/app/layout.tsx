@@ -4,6 +4,8 @@ import "@/styles/globals.css";
 import "@/styles/fonts.css";
 import "@/styles/components.css";
 import "@/styles/shells.css";
+import { CommandPalette } from "@/components/CommandPalette";
+import { NotificationCenter } from "@/components/NotificationCenter";
 
 const geistSans = Geist({
   variable: "--font-geist-sans",
@@ -40,7 +42,16 @@ export default function RootLayout({
       data-theme="dark"
       className={`${geistSans.variable} ${geistMono.variable} ${instrumentSerif.variable}`}
     >
-      <body>{children}</body>
+      <body>
+        {children}
+        {/* Global ⌘K command palette (client component). */}
+        <CommandPalette />
+        {/* Global notification drawer (client component). The Topbar's
+            bell button carries a `data-notifications-trigger` attribute
+            and opens this panel via document-level event delegation —
+            the Topbar itself stays a server component. */}
+        <NotificationCenter />
+      </body>
     </html>
   );
 }
