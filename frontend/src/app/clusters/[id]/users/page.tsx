@@ -11,7 +11,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, DataTable, Ico } from "@/components/atoms";
 
 interface UserRow {
@@ -64,7 +63,7 @@ export default async function ClusterUsersPage({
   await params;
 
   return (
-    <ClusterShell active="users" crumbs={["acme-prod", "Users"]}>
+    <>
       <PageHeader
         eyebrow="LL database users · distinct from console org members"
         title="Users"
@@ -259,6 +258,6 @@ export default async function ClusterUsersPage({
           </div>
         </section>
       </div>
-    </ClusterShell>
+    </>
   );
 }

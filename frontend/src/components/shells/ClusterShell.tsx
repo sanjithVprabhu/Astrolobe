@@ -6,14 +6,21 @@
  * cluster-scope screen: Overview, Workbench, EXPLAIN, Observability,
  * Security, Operations, …
  *
- *   active   (string)                — the id of the currently-active
- *                                      nav item. The matching sidebar
- *                                      link gets `aria-current="page"`
- *                                      and a 2px brass left rail drawn
- *                                      via `::before` (shells.css §3).
- *   crumbs   (string[] | undefined)  — breadcrumb path, e.g.
+ * The `clusterId` prop is required — it threads through `itemHref` so
+ * every sidebar link produces a real `/clusters/{id}/{segment}` URL.
+ *
+ * The `active` prop is optional; if omitted, the shell derives the
+ * active item from the current URL pathname (the last segment), so
+ * each page under `/clusters/[id]/*` automatically highlights the
+ * correct sidebar entry without having to pass the prop explicitly.
+ *
+ *   clusterId (string)              — the cluster slug (e.g. "acme-prod")
+ *                                      used in every sidebar href.
+ *   active   (string | undefined)   — override the active item; defaults
+ *                                      to the last URL segment.
+ *   crumbs   (string[] | undefined) — breadcrumb path, e.g.
  *                                      `["acme-prod", "EXPLAIN", "q_8a3f12 · ANALYZE"]`.
- *                                      Defaults to `[]` (no crumbs).
+ *                                      Defaults to `[clusterId, lastSegment]`.
  *   snapshot (string | null | undefined) — optional LSN hex rendered
  *                                      as a mono chip in the topbar.
  *   live     (boolean | undefined)   — when true, renders a brass
@@ -24,18 +31,24 @@
  *                                      to fill that area (typically a
  *                                      scrollable column).
  *
- * Server Component — no `"use client"` directive, no event handlers.
- * Nav items wrap their label in `<Link>` for client-side navigation;
- * the `active` state is set at render time on the server.
+ * Client Component — the active state needs to re-render on client
+ * navigation. Nav items wrap their label in `<Link>` for client-side
+ * navigation; the rest of the shell (Topbar, sidebar markup) is
+ * stateless and could be a server component, but the active-state
+ * hook is a client boundary either way.
  */
+
+"use client";
 
 import * as React from "react";
 import Link from "next/link";
+import { usePathname } from "next/navigation";
 import type { ReactNode } from "react";
 import { Topbar } from "./Topbar";
 
 export interface ClusterShellProps {
-  active: string;
+  clusterId: string;
+  active?: string;
   crumbs?: string[];
   snapshot?: string | null;
   live?: boolean;
@@ -67,7 +80,7 @@ const SIDEBAR_GROUPS: readonly NavGroup[] = [
       { id: "workbench", label: "Workbench", iconKey: "console" },
       { id: "explain", label: "EXPLAIN", iconKey: "flow" },
       { id: "query-stats", label: "Query stats", iconKey: "chart" },
-      { id: "slow-queries", label: "Slow queries", iconKey: "clock" },
+      { id: "slow-query", label: "Slow queries", iconKey: "clock" },
     ],
   },
   {
@@ -119,16 +132,91 @@ const SIDEBAR_GROUPS: readonly NavGroup[] = [
   },
 ];
 
+/** Friendly label for each sidebar id — used in the topbar crumb trail. */
+const ITEM_LABEL: Readonly<Record<string, string>> = {
+  overview: "Overview",
+  databases: "Databases",
+  workbench: "Workbench",
+  explain: "EXPLAIN",
+  "query-stats": "Query stats",
+  "slow-query": "Slow queries",
+  metrics: "Metrics",
+  logs: "Logs",
+  tracing: "Tracing v2",
+  "system-tables": "_system.*",
+  "embedding-pipeline": "Embedding pipeline",
+  "model-registry": "Model registry",
+  "embedding-migration": "Migration",
+  backups: "Backups",
+  replication: "Replication v2",
+  users: "Users",
+  rbac: "RBAC",
+  rls: "RLS",
+  audit: "Audit",
+  connectivity: "Connectivity",
+  compactions: "Compactions",
+  config: "Config",
+  maintenance: "Maintenance",
+  integrations: "Integrations",
+};
+
+/** Reverse map: directory/segment → sidebar id. */
+const SEGMENT_TO_ACTIVE: Readonly<Record<string, string>> = {
+  overview: "overview",
+  databases: "databases",
+  workbench: "workbench",
+  explain: "explain",
+  "query-stats": "query-stats",
+  "slow-query": "slow-query",
+  metrics: "metrics",
+  logs: "logs",
+  tracing: "tracing",
+  "system-tables": "system-tables",
+  "embedding-pipeline": "embedding-pipeline",
+  "model-registry": "model-registry",
+  "embedding-migration": "embedding-migration",
+  backups: "backups",
+  replication: "replication",
+  users: "users",
+  rbac: "rbac",
+  rls: "rls",
+  audit: "audit",
+  connectivity: "connectivity",
+  compactions: "compactions",
+  config: "config",
+  maintenance: "maintenance",
+  integrations: "integrations",
+  // Legacy / off-sidebar aliases:
+  tables: "databases",
+  migrations: "databases",
+  operations: "compactions",
+  "schema-designer": "databases",
+};
+
 export function ClusterShell({
-  active,
-  crumbs = [],
+  clusterId,
+  active: explicitActive,
+  crumbs,
   snapshot = null,
   live = false,
   children,
 }: ClusterShellProps): ReactNode {
+  const pathname = usePathname() ?? "";
+  // Last non-empty segment under the layout — used to auto-pick the
+  // active sidebar item when `active` is not passed.
+  const rawSegment =
+    pathname.split("/").filter(Boolean).pop() ?? "overview";
+  const segmentActive = SEGMENT_TO_ACTIVE[rawSegment] ?? rawSegment;
+  const active = explicitActive ?? segmentActive;
+
+  const resolvedCrumbs =
+    crumbs && crumbs.length > 0
+      ? crumbs
+      : [clusterId, ITEM_LABEL[active] ?? active];
+
   return (
     <div className="as-shell">
-      <Topbar crumbs={crumbs} snapshot={snapshot} live={live} />
+      <Topbar crumbs={resolvedCrumbs} snapshot={snapshot} live={live} />
 
       <aside
         className="as-shell-sidebar"
@@ -145,7 +233,7 @@ export function ClusterShell({
                 return (
                   <li key={item.id}>
                     <Link
-                      href={itemHref(item.id)}
+                      href={itemHref(clusterId, item.id)}
                       className="as-shell-nav-item"
                       aria-current={isActive ? "page" : undefined}
                     >
@@ -170,8 +258,8 @@ export function ClusterShell({
 export default ClusterShell;
 
 
-function itemHref(itemId: string): string {
-  return `/cluster/${itemId}`;
+function itemHref(clusterId: string, itemId: string): string {
+  return `/clusters/${clusterId}/${itemId}`;
 }
 
 
@@ -276,9 +364,7 @@ function renderIconPath(iconKey: IconKey): ReactNode {
       );
     case "spark":
       return (
-        <>
-          <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8" />
-        </>
+        <path d="M12 3v4M12 17v4M3 12h4M17 12h4M5.6 5.6l2.8 2.8M15.6 15.6l2.8 2.8M5.6 18.4l2.8-2.8M15.6 8.4l2.8-2.8" />
       );
     case "box":
       return (
@@ -353,16 +439,9 @@ function renderIconPath(iconKey: IconKey): ReactNode {
       );
     case "settings":
       return (
-        <>
-          <circle cx="12" cy="12" r="3" />
-          <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1A2 2 0 1 1 4.4 17l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8L4.2 7.2A2 2 0 1 1 7 4.4l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1A2 2 0 1 1 19.6 7l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
-        </>
+        <path d="M19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1A2 2 0 1 1 4.4 17l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1 1.7 1.7 0 0 0-.3-1.8L4.2 7.2A2 2 0 1 1 7 4.4l.1.1a1.7 1.7 0 0 0 1.8.3h.1a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1A2 2 0 1 1 19.6 7l-.1.1a1.7 1.7 0 0 0-.3 1.8v.1a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z" />
       );
     case "wrench":
-      return (
-        <>
-          <path d="M14 7a4 4 0 1 1 5 5l-9 9-4-1-1-4 9-9z" />
-        </>
-      );
+      return <path d="M14 7a4 4 0 1 1 5 5l-9 9-4-1-1-4 9-9z" />;
   }
 }

@@ -10,7 +10,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, DataTable, Ico } from "@/components/atoms";
 
 const PITR_TICK_POSITIONS: readonly number[] = [10, 24, 38, 52, 66, 80, 94];
@@ -37,7 +36,7 @@ export default async function BackupsPage({
   await params;
 
   return (
-    <ClusterShell active="backups" crumbs={["acme-prod", "Backups & PITR"]}>
+    <>
       <PageHeader
         eyebrow="daily 02:00 PT · 30d retention · 7d WAL · managed bucket"
         title="Backups & PITR"
@@ -369,6 +368,6 @@ export default async function BackupsPage({
           />
         </section>
       </div>
-    </ClusterShell>
+    </>
   );
 }

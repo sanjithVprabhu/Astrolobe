@@ -12,6 +12,7 @@
  * v2 placeholder for the upcoming Teams feature.
  */
 
+import Link from "next/link";
 import { OrgShell } from "@/components/shells/OrgShell";
 import { DataTable, Ico, PageHeader } from "@/components/atoms";
 import { getMembers } from "@/lib/mock";
@@ -37,12 +38,20 @@ export default function MembersPage() {
         sub="Console identity. Database users for SQL access live at the cluster scope."
         right={
           <>
-            <button className="as-btn as-btn--ghost as-btn--sm">
+            <Link
+              href="/roles"
+              className="as-btn as-btn--ghost as-btn--sm"
+              style={{ textDecoration: "none" }}
+            >
               Bulk roles
-            </button>
-            <button className="as-btn as-btn--primary as-btn--sm">
+            </Link>
+            <Link
+              href="/invite"
+              className="as-btn as-btn--primary as-btn--sm"
+              style={{ textDecoration: "none" }}
+            >
               <Ico name="plus" size={13} /> Invite
-            </button>
+            </Link>
           </>
         }
       />

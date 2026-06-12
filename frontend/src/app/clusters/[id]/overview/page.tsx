@@ -11,7 +11,6 @@
  * future task will wire this to the W3.2 fetcher.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { KPI, Sparkline, MiniBars, DataTable } from "@/components/atoms";
 
 /* ---------------------------------------------------------------------
@@ -66,12 +65,7 @@ export default async function ClusterOverviewPage({
   const clusterLabel = id || "acme-prod";
 
   return (
-    <ClusterShell
-      active="overview"
-      crumbs={[clusterLabel, "Overview"]}
-      snapshot="0x7F4B91"
-      live
-    >
+    <>
       <div
         style={{
           flex: 1,
@@ -680,6 +674,6 @@ export default async function ClusterOverviewPage({
           </div>
         </section>
       </div>
-    </ClusterShell>
+    </>
   );
 }

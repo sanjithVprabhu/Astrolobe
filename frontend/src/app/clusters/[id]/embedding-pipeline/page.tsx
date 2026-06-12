@@ -8,7 +8,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { DataTable, type DataTableColumn } from "@/components/atoms/DataTable";
 import { Sparkline } from "@/components/atoms";
 import { Ico } from "@/components/atoms/Ico";
@@ -178,10 +177,7 @@ export default async function EmbeddingPipelinePage({
 }): Promise<React.ReactElement> {
   await params;
   return (
-    <ClusterShell
-      active="embedding-pipeline"
-      crumbs={["acme-prod", "Embedding pipeline"]}
-    >
+    <>
       {/* PageHeader */}
       <div
         style={{
@@ -397,6 +393,6 @@ export default async function EmbeddingPipelinePage({
           </div>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

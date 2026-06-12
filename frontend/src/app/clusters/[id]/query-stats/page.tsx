@@ -8,7 +8,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { DataTable, type DataTableColumn } from "@/components/atoms/DataTable";
 import { Ico } from "@/components/atoms/Ico";
 
@@ -291,7 +290,7 @@ export default async function QueryStatsPage({
   // acknowledge the param so `noUnusedParameters` stays clean.
   await params;
   return (
-    <ClusterShell active="query-stats" crumbs={["acme-prod", "Query stats"]}>
+    <>
       <div
         style={{
           display: "flex",
@@ -369,6 +368,6 @@ export default async function QueryStatsPage({
           caption="_system.query_stats"
         />
       </div>
-    </ClusterShell>
+    </>
   );
 }

@@ -12,7 +12,6 @@
  * Server Component — no client state, no fetch. Mock data per W6.2.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { DataTable, Tabs, type TabItem } from "@/components/atoms";
 
 /* ---------------------------------------------------------------------
@@ -110,12 +109,7 @@ export default async function WorkbenchPage({
   const clusterLabel = id || "acme-prod";
 
   return (
-    <ClusterShell
-      active="workbench"
-      crumbs={[clusterLabel, "Workbench", "untitled"]}
-      snapshot="0x7F4B91"
-      live
-    >
+    <>
       <div
         style={{
           flex: 1,
@@ -442,7 +436,7 @@ export default async function WorkbenchPage({
           </div>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }
 

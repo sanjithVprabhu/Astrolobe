@@ -16,7 +16,6 @@
 
 import * as React from "react";
 import { useState } from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { DataTable, Ico } from "@/components/atoms";
 
 /* ---------------------------------------------------------------------
@@ -101,10 +100,7 @@ export default function SchemaMigrationsPage({
   }
 
   return (
-    <ClusterShell
-      active="databases"
-      crumbs={[clusterLabel, "orders-prod", "Migrations"]}
-    >
+    <>
       <div
         style={{
           flex: 1,
@@ -389,6 +385,6 @@ export default function SchemaMigrationsPage({
           />
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

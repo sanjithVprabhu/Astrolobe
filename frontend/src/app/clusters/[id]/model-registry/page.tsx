@@ -7,7 +7,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { DataTable, type DataTableColumn } from "@/components/atoms/DataTable";
 import { Ico } from "@/components/atoms/Ico";
 import { MODELS_MOCK, type ModelEntry } from "@/lib/mock/models";
@@ -139,10 +138,7 @@ export default async function ModelRegistryPage({
 }): Promise<React.ReactElement> {
   await params;
   return (
-    <ClusterShell
-      active="model-registry"
-      crumbs={["acme-prod", "Model registry"]}
-    >
+    <>
       {/* PageHeader */}
       <div
         style={{
@@ -316,6 +312,6 @@ export default async function ModelRegistryPage({
           </div>
         </section>
       </div>
-    </ClusterShell>
+    </>
   );
 }

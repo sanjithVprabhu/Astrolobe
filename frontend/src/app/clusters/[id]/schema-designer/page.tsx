@@ -11,7 +11,6 @@
  * per the W9.1 brief).
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, Ico } from "@/components/atoms";
 
 /* ---------------------------------------------------------------------
@@ -57,10 +56,7 @@ export default async function SchemaDesignerPage({
   const clusterLabel = id || "acme-prod";
 
   return (
-    <ClusterShell
-      active="databases"
-      crumbs={[clusterLabel, "orders-prod", "Schema designer"]}
-    >
+    <>
       <PageHeader
         eyebrow="orders-prod · 8 tables · 9 ROW REF edges"
         title="Schema designer"
@@ -428,6 +424,6 @@ export default async function SchemaDesignerPage({
           </button>
         </aside>
       </div>
-    </ClusterShell>
+    </>
   );
 }

@@ -10,7 +10,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, DataTable, Ico } from "@/components/atoms";
 import { CONFIG_PARAMS, CONFIG_CATEGORIES } from "@/lib/mock";
 
@@ -33,7 +32,7 @@ export default async function ConfigPage({
   const restartPending = CONFIG_PARAMS.filter((p) => p.restartRequired).length;
 
   return (
-    <ClusterShell active="config" crumbs={["acme-prod", "Configuration"]}>
+    <>
       <PageHeader
         eyebrow="ll.conf · validated · provenance tracked"
         title="Configuration"
@@ -188,6 +187,6 @@ export default async function ConfigPage({
           caption="Configuration parameters"
         />
       </div>
-    </ClusterShell>
+    </>
   );
 }

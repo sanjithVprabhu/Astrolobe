@@ -6,7 +6,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { Ico } from "@/components/atoms/Ico";
 import { LOGS_MOCK, type LogEntry, type LogLevel } from "@/lib/mock/logs";
 
@@ -51,7 +50,7 @@ export default async function LogsPage({
 }): Promise<React.ReactElement> {
   await params;
   return (
-    <ClusterShell active="logs" crumbs={["acme-prod", "Logs", "server · live"]}>
+    <>
       {/* PageHeader */}
       <div
         style={{
@@ -267,6 +266,6 @@ export default async function LogsPage({
           </div>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

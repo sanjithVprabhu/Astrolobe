@@ -9,7 +9,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, DataTable, Ico } from "@/components/atoms";
 
 interface PolicyRow {
@@ -97,7 +96,7 @@ export default async function RlsPage({
   await params;
 
   return (
-    <ClusterShell active="rls" crumbs={["acme-prod", "Row-level security"]}>
+    <>
       <PageHeader
         eyebrow="injected at planning time · 14 policies · 4 tables"
         title="Row-level security"
@@ -286,6 +285,6 @@ export default async function RlsPage({
           </div>
         </aside>
       </div>
-    </ClusterShell>
+    </>
   );
 }

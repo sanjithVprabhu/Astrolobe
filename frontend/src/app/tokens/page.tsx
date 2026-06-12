@@ -11,6 +11,8 @@
  * table beneath.
  */
 
+"use client";
+
 import { OrgShell } from "@/components/shells/OrgShell";
 import { DataTable, Ico, PageHeader } from "@/components/atoms";
 import { getTokens } from "@/lib/mock";
@@ -25,7 +27,13 @@ export default function ApiTokensPage() {
         title="API tokens"
         sub="Programmatic access to provisioning, billing, members. Database SQL credentials live at the cluster scope — these tokens cannot run queries."
         right={
-          <button className="as-btn as-btn--primary as-btn--sm">
+          <button
+            type="button"
+            className="as-btn as-btn--primary as-btn--sm"
+            onClick={() => {
+              console.info("[tokens] New token flow — coming in v2");
+            }}
+          >
             <Ico name="plus" size={13} /> New token
           </button>
         }
@@ -72,7 +80,14 @@ export default function ApiTokensPage() {
                 nQ6Lh8sR3v_Yu2dEf9Gp7HxJk0Ba
               </span>
               <span style={{ flex: 1 }} />
-              <button className="as-btn as-btn--ghost as-btn--sm">
+              <button
+                type="button"
+                className="as-btn as-btn--ghost as-btn--sm"
+                onClick={() => {
+                  console.info("[tokens] copy token to clipboard (v2)");
+                }}
+                aria-label="Copy token to clipboard (v2)"
+              >
                 <Ico name="copy" size={12} /> Copy
               </button>
             </div>

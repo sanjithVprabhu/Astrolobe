@@ -14,7 +14,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, KPI, DataTable } from "@/components/atoms";
 
 interface CompactionRow {
@@ -45,7 +44,7 @@ export default async function OperationsPage({
   await params;
 
   return (
-    <ClusterShell active="compactions" crumbs={["acme-prod", "Operations"]}>
+    <>
       <PageHeader
         eyebrow="deep internals · compactions · vacuum · MVCC · GDPR"
         title="Operations"
@@ -294,6 +293,6 @@ export default async function OperationsPage({
           </div>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

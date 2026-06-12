@@ -10,7 +10,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, Ico } from "@/components/atoms";
 import { getRbac, PRIVILEGE_LEGEND } from "@/lib/mock";
 
@@ -57,10 +56,7 @@ export default async function RbacPage({
   const { roles, privilegeRows } = getRbac();
 
   return (
-    <ClusterShell
-      active="rbac"
-      crumbs={["acme-prod", "Roles & RBAC", "Privilege matrix"]}
-    >
+    <>
       <PageHeader
         eyebrow="enforced at planning time · 8 roles · 4 inheritance edges"
         title="Roles & RBAC"
@@ -287,6 +283,6 @@ export default async function RbacPage({
           </div>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

@@ -9,7 +9,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, DataTable, Ico } from "@/components/atoms";
 import { getClusterAuditEvents } from "@/lib/mock";
 
@@ -47,7 +46,7 @@ export default async function ClusterAuditPage({
   const events = getClusterAuditEvents();
 
   return (
-    <ClusterShell active="audit" crumbs={["acme-prod", "Audit log"]}>
+    <>
       <PageHeader
         eyebrow="append-only · v2 adds hash-chained tamper-evidence"
         title="Audit log · cluster"
@@ -203,6 +202,6 @@ export default async function ClusterAuditPage({
           caption="Cluster audit events"
         />
       </div>
-    </ClusterShell>
+    </>
   );
 }

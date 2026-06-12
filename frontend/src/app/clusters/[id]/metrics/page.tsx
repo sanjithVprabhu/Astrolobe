@@ -8,7 +8,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { Sparkline, KPI, Ico } from "@/components/atoms";
 
 const DASHBOARDS: ReadonlyArray<readonly [string, boolean]> = [
@@ -116,7 +115,7 @@ export default async function MetricsPage({
 }): Promise<React.ReactElement> {
   await params;
   return (
-    <ClusterShell active="metrics" crumbs={["acme-prod", "Metrics", "Query performance"]}>
+    <>
       {/* PageHeader */}
       <div
         style={{
@@ -327,6 +326,6 @@ export default async function MetricsPage({
           </section>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

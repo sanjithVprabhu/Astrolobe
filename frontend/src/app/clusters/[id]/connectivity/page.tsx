@@ -10,7 +10,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader, DataTable, Ico } from "@/components/atoms";
 
 interface Endpoint {
@@ -76,7 +75,7 @@ export default async function ConnectivityPage({
   await params;
 
   return (
-    <ClusterShell active="connectivity" crumbs={["acme-prod", "Connectivity"]}>
+    <>
       <PageHeader
         eyebrow="2 endpoints · 4 IP rules · PrivateLink"
         title="Connectivity & endpoints"
@@ -336,6 +335,6 @@ export default async function ConnectivityPage({
           </section>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

@@ -10,7 +10,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { PageHeader } from "@/components/atoms";
 
 type StatusKind = "configured" | "available" | "v2" | "pending";
@@ -113,7 +112,7 @@ export default async function IntegrationsPage({
   await params;
 
   return (
-    <ClusterShell active="integrations" crumbs={["acme-prod", "Integrations"]}>
+    <>
       <PageHeader
         eyebrow="external systems · spec parts XV, XVII, XVIII"
         title="Integrations"
@@ -186,6 +185,6 @@ export default async function IntegrationsPage({
           </section>
         ))}
       </div>
-    </ClusterShell>
+    </>
   );
 }

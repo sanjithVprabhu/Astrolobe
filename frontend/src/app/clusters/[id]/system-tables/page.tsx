@@ -7,7 +7,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { DataTable, type DataTableColumn } from "@/components/atoms/DataTable";
 import { Ico } from "@/components/atoms/Ico";
 import {
@@ -111,10 +110,7 @@ export default async function SystemTablesPage({
 }): Promise<React.ReactElement> {
   await params;
   return (
-    <ClusterShell
-      active="system-tables"
-      crumbs={["acme-prod", "_system.*", "_system.compactions"]}
-    >
+    <>
       {/* PageHeader */}
       <div
         style={{
@@ -303,6 +299,6 @@ export default async function SystemTablesPage({
           />
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

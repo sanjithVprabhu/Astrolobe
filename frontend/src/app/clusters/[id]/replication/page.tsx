@@ -10,7 +10,6 @@
  * Server Component — no client state.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { Ico } from "@/components/atoms";
 
 const REPLICAS: ReadonlyArray<readonly [string, string, string, string]> = [
@@ -27,11 +26,7 @@ export default async function ReplicationPage({
   await params;
 
   return (
-    <ClusterShell
-      active="replication"
-      crumbs={["acme-prod", "Replication · v2"]}
-      live={false}
-    >
+    <>
       <div
         style={{
           flex: 1,
@@ -219,6 +214,6 @@ export default async function ReplicationPage({
           </div>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }

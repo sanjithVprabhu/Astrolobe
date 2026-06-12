@@ -9,7 +9,6 @@
  */
 
 import * as React from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import { Ico } from "@/components/atoms/Ico";
 
 interface ParamRow {
@@ -124,10 +123,7 @@ export default async function SlowQueryPage({
 }): Promise<React.ReactElement> {
   await params;
   return (
-    <ClusterShell
-      active="slow-queries"
-      crumbs={["acme-prod", "Slow queries", "q_8a3f12 · 2.41 s"]}
-    >
+    <>
       {/* PageHeader */}
       <div
         style={{
@@ -343,6 +339,6 @@ export default async function SlowQueryPage({
           </Card>
         </aside>
       </div>
-    </ClusterShell>
+    </>
   );
 }

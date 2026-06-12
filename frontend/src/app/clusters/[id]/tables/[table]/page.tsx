@@ -18,7 +18,6 @@
 
 import * as React from "react";
 import { useState } from "react";
-import { ClusterShell } from "@/components/shells/ClusterShell";
 import {
   KPI,
   DataTable,
@@ -165,10 +164,7 @@ export default function TableDetailPage({
   const [active, setActive] = useState<string>("overview");
 
   return (
-    <ClusterShell
-      active="databases"
-      crumbs={[clusterLabel, "orders-prod", tableName]}
-    >
+    <>
       <PageHeader
         eyebrow="orders-prod.documents · last compacted 18m ago"
         title="documents"
@@ -647,7 +643,7 @@ export default function TableDetailPage({
           </div>
         </div>
       </div>
-    </ClusterShell>
+    </>
   );
 }
 

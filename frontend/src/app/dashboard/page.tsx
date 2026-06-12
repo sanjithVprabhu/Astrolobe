@@ -11,8 +11,16 @@
  * Wrapped in `OrgShell` (the org-scope layout: 248px sidebar, 56px
  * topbar, content slot). All visuals come from the `--as-*` tokens;
  * no inline hex values, no Tailwind.
+ *
+ * Client Component — the action buttons and the per-row cluster
+ * links need to render `<Link>` elements (which is fine in a Server
+ * Component too, but the row map also has dynamic hrefs that read
+ * better in client space).
  */
 
+"use client";
+
+import Link from "next/link";
 import { OrgShell } from "@/components/shells/OrgShell";
 import { DataTable, Ico, KPI, PageHeader } from "@/components/atoms";
 import { getClusters } from "@/lib/mock";
@@ -41,12 +49,20 @@ export default function DashboardPage() {
         }
         right={
           <>
-            <button className="as-btn as-btn--ghost as-btn--sm">
+            <Link
+              href="/members"
+              className="as-btn as-btn--ghost as-btn--sm"
+              style={{ textDecoration: "none" }}
+            >
               <Ico name="plus" size={13} /> Invite member
-            </button>
-            <button className="as-btn as-btn--primary as-btn--sm">
+            </Link>
+            <Link
+              href="/clusters/create"
+              className="as-btn as-btn--primary as-btn--sm"
+              style={{ textDecoration: "none" }}
+            >
               <Ico name="plus" size={13} /> New cluster
-            </button>
+            </Link>
           </>
         }
       />
@@ -116,10 +132,20 @@ export default function DashboardPage() {
                 </div>
               </div>
               <div style={{ display: "flex", gap: 6 }}>
-                <button className="as-btn as-btn--ghost as-btn--sm">All</button>
-                <button className="as-btn as-btn--ghost as-btn--sm">
+                <Link
+                  href="/clusters"
+                  className="as-btn as-btn--ghost as-btn--sm"
+                  style={{ textDecoration: "none" }}
+                >
+                  All
+                </Link>
+                <Link
+                  href="/clusters?env=production"
+                  className="as-btn as-btn--ghost as-btn--sm"
+                  style={{ textDecoration: "none" }}
+                >
                   Production
-                </button>
+                </Link>
               </div>
             </header>
             <div style={{ padding: "0 0 4px" }}>
@@ -145,14 +171,16 @@ export default function DashboardPage() {
                       : null;
                   return {
                     name: (
-                      <span
+                      <Link
+                        href={`/clusters/${c.name}/overview`}
                         style={{
                           fontFamily: "var(--as-font-mono)",
                           color: "var(--as-text-primary)",
+                          textDecoration: "none",
                         }}
                       >
                         {c.name}
-                      </span>
+                      </Link>
                     ),
                     region: (
                       <span
@@ -286,9 +314,13 @@ export default function DashboardPage() {
                       started 4m ago · ~ 38s remaining · auto-applied window
                     </div>
                   </div>
-                  <button className="as-btn as-btn--ghost as-btn--sm">
+                  <Link
+                    href="/clusters/acme-eu-prod/overview"
+                    className="as-btn as-btn--ghost as-btn--sm"
+                    style={{ textDecoration: "none" }}
+                  >
                     Open →
-                  </button>
+                  </Link>
                 </div>
               </div>
             </section>
@@ -301,6 +333,13 @@ export default function DashboardPage() {
                     sourced from org audit log
                   </div>
                 </div>
+                <Link
+                  href="/audit"
+                  className="as-btn as-btn--ghost as-btn--sm"
+                  style={{ textDecoration: "none" }}
+                >
+                  All →
+                </Link>
               </header>
               <div style={{ overflow: "auto" }}>
                 {[

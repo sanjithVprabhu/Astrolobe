@@ -11,6 +11,7 @@
  * in the empty 0 selected state and the per-row `more` button.
  */
 
+import Link from "next/link";
 import { OrgShell } from "@/components/shells/OrgShell";
 import { DataTable, Ico, PageHeader } from "@/components/atoms";
 import { getClusters } from "@/lib/mock";
@@ -34,12 +35,22 @@ export default function ClustersListPage() {
         sub="Filterable inventory. Bulk-tag, pause, or snapshot — destructive actions are gated on the prod tag."
         right={
           <>
-            <button className="as-btn as-btn--ghost as-btn--sm">
+            <button
+              type="button"
+              className="as-btn as-btn--ghost as-btn--sm"
+              aria-label="Export inventory (v2)"
+              disabled
+              style={{ opacity: 0.5 }}
+            >
               <Ico name="download" size={13} /> Export
             </button>
-            <button className="as-btn as-btn--primary as-btn--sm">
+            <Link
+              href="/clusters/create"
+              className="as-btn as-btn--primary as-btn--sm"
+              style={{ textDecoration: "none" }}
+            >
               <Ico name="plus" size={13} /> Create cluster
-            </button>
+            </Link>
           </>
         }
       />

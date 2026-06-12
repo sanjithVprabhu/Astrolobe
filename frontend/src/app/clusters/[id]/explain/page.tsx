@@ -14,8 +14,6 @@
  * (via `var(--as-*)` tokens) for the modality-tinted card wrapper.
  */
 
-import { ClusterShell } from "@/components/shells/ClusterShell";
-
 /* ---------------------------------------------------------------------
    Modality union — drives the border + background tint of every card
    ------------------------------------------------------------------- */
@@ -137,12 +135,7 @@ export default async function ExplainPage({
   const clusterLabel = id || "acme-prod";
 
   return (
-    <ClusterShell
-      active="explain"
-      crumbs={[clusterLabel, "EXPLAIN", "q_8a3f12 · ANALYZE"]}
-      snapshot="0x7F4B91"
-      live
-    >
+    <>
       <div
         style={{
           flex: 1,
@@ -453,7 +446,7 @@ export default async function ExplainPage({
           </div>
         </aside>
       </div>
-    </ClusterShell>
+    </>
   );
 }
 
