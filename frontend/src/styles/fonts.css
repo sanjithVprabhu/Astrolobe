@@ -1,18 +1,16 @@
 /* =====================================================================
    Astrolobe · fonts.css
    ---------------------------------------------------------------------
-   Documented source of the three families the design system uses.
+   Canonical font manifest for the design system.
 
-   In production we self-host these via `next/font/google` (see
-   `src/app/layout.tsx`) so the browser never makes a request to
-   Google — better privacy, no layout shift, and they're served from
-   the same origin. The `@import` URL below is the canonical Google
-   Fonts manifest; keep it in sync with `next/font` config in
-   layout.tsx so reviewers can audit the font set in one place.
+   All fonts are self-hosted via `next/font/google` in `layout.tsx`
+   (Geist, Geist_Mono, Instrument_Serif) — served from the same
+   origin, no external requests, no layout shift, better privacy.
 
    The two register marks (`.as-eyebrow`, `.as-italic`) and the body
    baseline reference these families through the `--as-font-*` tokens
    in `globals.css`.
-   ===================================================================== */
 
-@import url("https://fonts.googleapis.com/css2?family=Geist:wght@300;400;500;600;700&family=Geist+Mono:wght@400;500;600&family=Instrument+Serif:ital@0;1&display=swap");
+   ⚠ No @import here — the CSS @import would block rendering and
+   duplicate the font request that next/font already handles.
+   ===================================================================== */
