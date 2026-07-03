@@ -1,0 +1,161 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - banner [ref=e3]:
+      - link "Astrolobe home" [ref=e4] [cursor=pointer]:
+        - /url: /
+        - generic [ref=e6]: astrolobe
+      - navigation "Breadcrumb" [ref=e7]:
+        - generic [ref=e8]:
+          - link "acme" [ref=e9] [cursor=pointer]:
+            - /url: /acme/dashboard
+          - img [ref=e11]
+        - generic [ref=e14]: Dashboard
+      - generic [ref=e15]:
+        - generic "Live" [ref=e17]: live
+        - button "Notifications" [ref=e19] [cursor=pointer]:
+          - img [ref=e20]
+        - button "Help" [ref=e23] [cursor=pointer]:
+          - img [ref=e24]
+    - complementary "Organization navigation" [ref=e27]:
+      - generic [ref=e28]:
+        - generic [ref=e29]: Overview
+        - list [ref=e30]:
+          - listitem [ref=e31]:
+            - link "Dashboard" [ref=e32] [cursor=pointer]:
+              - /url: /acme/dashboard
+              - img [ref=e33]
+              - generic [ref=e35]: Dashboard
+          - listitem [ref=e36]:
+            - link "Clusters" [ref=e37] [cursor=pointer]:
+              - /url: /acme/clusters
+              - img [ref=e38]
+              - generic [ref=e45]: Clusters
+      - generic [ref=e46]:
+        - generic [ref=e47]: Identity
+        - list [ref=e48]:
+          - listitem [ref=e49]:
+            - link "Members" [ref=e50] [cursor=pointer]:
+              - /url: /acme/members
+              - img [ref=e51]
+              - generic [ref=e56]: Members
+          - listitem [ref=e57]:
+            - link "Roles" [ref=e58] [cursor=pointer]:
+              - /url: /acme/roles
+              - img [ref=e59]
+              - generic [ref=e61]: Roles
+          - listitem [ref=e62]:
+            - link "SSO v2" [ref=e63] [cursor=pointer]:
+              - /url: /acme/sso
+              - img [ref=e64]
+              - generic [ref=e67]: SSO v2
+          - listitem [ref=e68]:
+            - link "Tokens" [ref=e69] [cursor=pointer]:
+              - /url: /acme/tokens
+              - img [ref=e70]
+              - generic [ref=e73]: Tokens
+      - generic [ref=e74]:
+        - generic [ref=e75]: Finance
+        - list [ref=e76]:
+          - listitem [ref=e77]:
+            - link "Billing" [ref=e78] [cursor=pointer]:
+              - /url: /acme/billing
+              - img [ref=e79]
+              - generic [ref=e82]: Billing
+          - listitem [ref=e83]:
+            - link "Usage" [ref=e84] [cursor=pointer]:
+              - /url: /acme/usage
+              - img [ref=e85]
+              - generic [ref=e87]: Usage
+      - generic [ref=e88]:
+        - generic [ref=e89]: Trust
+        - list [ref=e90]:
+          - listitem [ref=e91]:
+            - link "Audit" [ref=e92] [cursor=pointer]:
+              - /url: /acme/audit
+              - img [ref=e93]
+              - generic [ref=e97]: Audit
+          - listitem [ref=e98]:
+            - link "Compliance" [ref=e99] [cursor=pointer]:
+              - /url: /acme/compliance
+              - img [ref=e100]
+              - generic [ref=e102]: Compliance
+      - generic [ref=e103]:
+        - generic [ref=e104]: System
+        - list [ref=e105]:
+          - listitem [ref=e106]:
+            - link "Settings" [ref=e107] [cursor=pointer]:
+              - /url: /acme/settings
+              - img [ref=e108]
+              - generic [ref=e111]: Settings
+    - main [ref=e112]:
+      - generic [ref=e113]:
+        - generic [ref=e114]:
+          - generic [ref=e115]: acme · Tuesday 14:22 PT
+          - heading "Quiet across the fleet. one upgrade in flight." [level=1] [ref=e116]:
+            - text: Quiet across the fleet.
+            - emphasis [ref=e117]: one upgrade in flight.
+        - generic [ref=e118]:
+          - generic [ref=e119]:
+            - generic [ref=e120]: Clusters
+            - generic [ref=e121]: "4"
+            - generic [ref=e122]: 3 running · 1 paused
+          - generic [ref=e123]:
+            - generic [ref=e124]: Active alerts
+            - generic [ref=e125]: "1"
+            - generic [ref=e126]: upgrade · acme-eu-prod
+          - generic [ref=e127]:
+            - generic [ref=e128]: QPS · org
+            - generic [ref=e129]: "96"
+            - generic [ref=e130]: ↑ 4% vs 24h
+          - generic [ref=e131]:
+            - generic [ref=e132]: MTD spend
+            - generic [ref=e133]: $2,840
+            - generic [ref=e134]: on track · $4,180 forecast
+        - generic [ref=e135]:
+          - generic [ref=e137]:
+            - heading "Cluster health" [level=3] [ref=e138]
+            - generic [ref=e139]: last 1h · click a row to drill in
+          - table [ref=e141]:
+            - rowgroup [ref=e142]:
+              - row "Cluster Region State p95 / errors QPS Storage" [ref=e143]:
+                - columnheader "Cluster" [ref=e144]
+                - columnheader "Region" [ref=e145]
+                - columnheader "State" [ref=e146]
+                - columnheader "p95 / errors" [ref=e147]
+                - columnheader "QPS" [ref=e148]
+                - columnheader "Storage" [ref=e149]
+            - rowgroup [ref=e150]:
+              - row "acme-prod AWS · us-west-2 running 32 ms / 0.4% 84 QPS 218 MB" [ref=e151]:
+                - cell "acme-prod" [ref=e152]
+                - cell "AWS · us-west-2" [ref=e153]
+                - cell "running" [ref=e154]:
+                  - generic [ref=e155]: running
+                - cell "32 ms / 0.4%" [ref=e157]
+                - cell "84 QPS" [ref=e158]
+                - cell "218 MB" [ref=e159]
+              - row "acme-staging AWS · us-west-2 running 41 ms / 0.0% 12 QPS 62 MB" [ref=e160]:
+                - cell "acme-staging" [ref=e161]
+                - cell "AWS · us-west-2" [ref=e162]
+                - cell "running" [ref=e163]:
+                  - generic [ref=e164]: running
+                - cell "41 ms / 0.0%" [ref=e166]
+                - cell "12 QPS" [ref=e167]
+                - cell "62 MB" [ref=e168]
+              - row "acme-eu-prod AWS · eu-west-1 upgrading — — 180 MB" [ref=e169]:
+                - cell "acme-eu-prod" [ref=e170]
+                - cell "AWS · eu-west-1" [ref=e171]
+                - cell "upgrading" [ref=e172]:
+                  - generic [ref=e173]: upgrading
+                - cell "—" [ref=e175]
+                - cell "—" [ref=e176]
+                - cell "180 MB" [ref=e177]
+              - row "acme-dev AWS · us-east-1 paused — — 14 MB" [ref=e178]:
+                - cell "acme-dev" [ref=e179]
+                - cell "AWS · us-east-1" [ref=e180]
+                - cell "paused" [ref=e181]:
+                  - generic [ref=e182]: paused
+                - cell "—" [ref=e184]
+                - cell "—" [ref=e185]
+                - cell "14 MB" [ref=e186]
+  - button "Open Next.js Dev Tools" [ref=e192] [cursor=pointer]:
+    - img [ref=e193]

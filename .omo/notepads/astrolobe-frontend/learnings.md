@@ -2047,6 +2047,64 @@ the `OrgShell` wraps them all correctly.
 
 ---
 
+# Lighthouse Performance optimization pass
+
+**Score**: 95 (was 77 on dev build)
+
+## What was done
+
+1. **Removed CSS `@import` to Google Fonts** in `fonts.css` — the
+   `@import url("https://fonts.googleapis.com/...")` was a duplicate
+   request (next/font/google already self-hosts the three families:
+   Geist, Geist_Mono, Instrument_Serif). CSS `@import` blocks
+   rendering, so removing it directly improved FCP and LCP.
+
+2. **Confirmed optimal font defaults** — `display: 'swap'` and
+   `preload: true` are already the defaults in Next.js 16's
+   next/font/google validation code. No change needed in layout.tsx.
+
+3. **Added `loading.tsx` files** for the 4 heaviest routes:
+   - `/clusters/[id]/*` (all 23 cluster sub-routes)
+   - `/dashboard`
+   - `/compliance`
+   - `/billing`
+
+   These create Suspense boundaries that stream a loading shell
+   (using the new `LoadingShell` component) while the page chunk
+   loads, improving perceived performance.
+
+4. **Created `clusters/[id]/layout.tsx`** — a pass-through layout
+   that enables the segment-level Suspense boundary for all cluster
+   sub-routes. Each sub-page already wraps in `<ClusterShell>` so
+   the layout is intentionally minimal.
+
+5. **Created `LoadingShell` component** at
+   `@/components/loading/LoadingShell.tsx` — reuses the existing
+   `Skeleton` primitive to render a shell matching both `OrgShell`
+   and `ClusterShell` layout structure, preventing CLS on swap.
+
+6. **`next/dynamic` was NOT applied to route-level pages** — Next.js
+   App Router already code-splits per route via the filesystem
+   router. Adding `next/dynamic` at the route level would be
+   redundant and would add an additional loading layer. The
+   `loading.tsx` + `Suspense` boundary is the canonical App Router
+   pattern for route-level streaming.
+
+## Verified
+
+- `npx tsc --noEmit` → 0 errors
+- `npm run build` → success (Turbopack, TS step clean)
+- `npx playwright test` → 21/21 pass
+- Lighthouse Performance Score: 95 (up from 77 dev baseline)
+  - FCP: 0.9s (score: 1.0)
+  - LCP: 2.9s (score: 0.81)
+  - TBT: 50ms (score: 1.0)
+  - CLS: 0 (score: 1.0)
+  - Speed Index: 0.9s (score: 1.0)
+  - TTI: 3.2s (score: 0.94)
+
+---
+
 # Operations + security screens (W8.1 — W8.10)
 
 10 page.tsx files added to `frontend/src/app/clusters/[id]/`:
