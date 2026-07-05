@@ -12,6 +12,7 @@ members = [
     "crates/ll-catalog",
     "crates/ll-bench",
     "crates/ll-server",
+    "crates/sunjet-daemon",
 ]
 
 [workspace.package]

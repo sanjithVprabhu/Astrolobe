@@ -15,3 +15,13 @@ TechSpec/claudeAITelemetry
 
 # ll-server local data dir
 /lldata
+
+# frontend/local build artifacts
+/frontend
+/frontend/.env.local
+/frontend/.next
+/frontend/node_modules
+/frontend/*.tsbuildinfo
+
+# daemon/cloud runtime output
+/llcloud

@@ -533,6 +533,43 @@ impl Database {
         Some(row)
     }
 
+    /// Fetch a live row by id, returning named column values (for KV / state reads).
+    pub fn get_row_values(&self, table: &str, row_id: u64) -> io::Result<Option<Vec<(String, Value)>>> {
+        let t = self
+            .catalog
+            .table(table)
+            .ok_or_else(|| io::Error::other(format!("no such table: {table}")))?;
+        let table_id = t.table_id;
+        let Some(src_idx) = self.resolve_live(row_id) else {
+            return Ok(None);
+        };
+        if self.row_table_id(src_idx, row_id) != Some(table_id) {
+            return Ok(None);
+        }
+        let Some(row) = self.reconstruct_row(src_idx, row_id, table_id) else {
+            return Ok(None);
+        };
+        let mut out = Vec::with_capacity(t.columns.len());
+        for c in &t.columns {
+            if let Some(v) = row.get(&c.column_id) {
+                out.push((c.name.clone(), v.clone()));
+            }
+        }
+        Ok(Some(out))
+    }
+
+    /// Scalar-filter scan: returns up to `k` live rows with their column values.
+    pub fn scan_values(&self, table: &str, q: &HybridQuery) -> io::Result<Vec<(u64, Vec<(String, Value)>)>> {
+        let hits = self.query(table, q)?;
+        let mut out = Vec::with_capacity(hits.len());
+        for (row_id, _) in hits {
+            if let Some(vals) = self.get_row_values(table, row_id)? {
+                out.push((row_id, vals));
+            }
+        }
+        Ok(out)
+    }
+
     /// Run a hybrid query over `table`, fusing recent (memtable) and persisted (segments)
     /// data across all modalities. Returns top-k `(row_id, score)`.
     pub fn query(&self, table: &str, q: &HybridQuery) -> io::Result<Vec<(u64, f32)>> {

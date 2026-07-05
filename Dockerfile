@@ -9,7 +9,7 @@ FROM debian:bookworm-slim AS runtime
 # ca-certificates is needed for outbound TLS (the natural-language endpoint calls the
 # Anthropic API over HTTPS); the engine itself has no other runtime dependencies.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
+    && apt-get install -y --no-install-recommends ca-certificates curl \
     && rm -rf /var/lib/apt/lists/*
 COPY --from=build /src/target/release/ll-server /usr/local/bin/ll-server
 

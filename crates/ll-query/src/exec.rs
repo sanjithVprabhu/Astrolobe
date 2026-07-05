@@ -164,6 +164,9 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
     if ranked_lists.is_empty() {
         if let Some(r) = &reach {
             universe.extend(r.iter().copied());
+        } else if !q.filters.is_empty() {
+            // Scalar-only scan (e.g. KV lookup by entry_key) — no vector/text anchor.
+            universe.extend(matching_rows(sources, &q.filters, snapshot));
         }
     }
 
@@ -202,7 +205,8 @@ pub fn execute(sources: &[&dyn Source], q: &Query, snapshot: u64) -> Vec<(u64, f
         }) {
             continue;
         }
-        out.push((id, *fused.get(&id).unwrap_or(&0.0)));
+        let score = fused.get(&id).copied().unwrap_or(1.0);
+        out.push((id, score));
     }
     out.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
     out.truncate(q.k);

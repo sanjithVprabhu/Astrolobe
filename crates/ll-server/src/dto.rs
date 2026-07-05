@@ -257,3 +257,14 @@ pub struct SchemaResponse {
     pub table: String,
     pub columns: Vec<ColumnInfo>,
 }
+
+#[derive(Debug, Serialize)]
+pub struct RowValueResponse {
+    pub row_id: u64,
+    pub values: std::collections::HashMap<String, ApiValue>,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ScanResponse {
+    pub rows: Vec<RowValueResponse>,
+}

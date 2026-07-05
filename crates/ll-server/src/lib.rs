@@ -125,8 +125,11 @@ pub fn router(state: AppState) -> Router {
         .route("/v1/tables/{table}/rows", post(insert_row))
         .route(
             "/v1/tables/{table}/rows/{id}",
-            axum::routing::patch(update_row).delete(delete_row),
+            get(get_row)
+                .patch(update_row)
+                .delete(delete_row),
         )
+        .route("/v1/tables/{table}/scan", post(scan_rows))
         .route("/v1/tables/{table}/query", post(query))
         .route("/v1/tables/{table}/explain", post(explain))
         .route("/v1/tables/{table}/nl", post(nl_query))
@@ -294,6 +297,42 @@ async fn delete_row(
     let mut db = state.db.write().await;
     let applied = db.delete(&table, id)?;
     Ok(Json(MutateResponse { applied }))
+}
+
+async fn get_row(
+    State(state): State<AppState>,
+    Path((table, id)): Path<(String, u64)>,
+) -> Result<Json<RowValueResponse>, AppError> {
+    let db = state.db.read().await;
+    let vals = db
+        .get_row_values(&table, id)?
+        .ok_or_else(|| AppError::NotFound(format!("no such row: {id}")))?;
+    let mut values = std::collections::HashMap::new();
+    for (name, v) in vals {
+        values.insert(name, v.into());
+    }
+    Ok(Json(RowValueResponse { row_id: id, values }))
+}
+
+async fn scan_rows(
+    State(state): State<AppState>,
+    Path(table): Path<String>,
+    Json(body): Json<QueryRequest>,
+) -> Result<Json<ScanResponse>, AppError> {
+    let q = body.to_hybrid().map_err(AppError::BadRequest)?;
+    let db = state.db.read().await;
+    let hits = db.scan_values(&table, &q)?;
+    let rows = hits
+        .into_iter()
+        .map(|(row_id, vals)| {
+            let mut values = std::collections::HashMap::new();
+            for (name, v) in vals {
+                values.insert(name, v.into());
+            }
+            RowValueResponse { row_id, values }
+        })
+        .collect();
+    Ok(Json(ScanResponse { rows }))
 }
 
 async fn query(
